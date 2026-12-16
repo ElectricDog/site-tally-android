@@ -1,0 +1,39 @@
+{
+  "project_info": {
+    "project_number": "330536981183",
+    "project_id": "site-tally",
+    "storage_bucket": "site-tally.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:330536981183:android:e1f9246dd620c09791ec0a",
+        "android_client_info": {
+          "package_name": "com.electricdog.sitetally"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "330536981183-aapebb5q6h4upt0loi6b1dsff71k0im2.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBm3-RWuF7G-5pELvCxNDytbeqLTiggU0s"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "330536981183-aapebb5q6h4upt0loi6b1dsff71k0im2.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
