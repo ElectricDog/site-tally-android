@@ -1,0 +1,10 @@
+{
+  "appId": "com.electricdog.sitetally",
+  "appName": "Site Tally",
+  "webDir": "www",
+  "android": { "allowMixedContent": false },
+  "plugins": {
+    "FirebaseAuthentication": { "skipNativeAuth": false, "providers": ["google.com"] },
+    "CapacitorHttp": { "enabled": false }
+  }
+}
