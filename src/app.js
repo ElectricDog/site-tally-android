@@ -25,6 +25,25 @@ const DEF = [
   ['d19', 'UPS / battery backups', 'Power'], ['d20', 'Network switches', 'Network'], ['d21', 'Access points', 'Network'],
 ].map(([id, name, group]) => ({ id, name, group }));
 
+const DEF_RULES = [
+  { id: 'r1', how: 'contains', text: 'BCA', type: 'BCA', item: 'b1' },
+  { id: 'r2', how: 'starts', text: 'E', type: 'Clinical', item: 'd0' },
+  { id: 'r3', how: 'starts', text: 'S', type: 'Business', item: 'd0' },
+];
+const rules = () => master.rules || DEF_RULES;
+function classify(name, ids) {
+  const N = name.toUpperCase();
+  let hit = { type: '', item: 'd0' };
+  for (const r of rules()) {
+    const t = String(r.text || '').toUpperCase(); if (!t) continue;
+    if (r.how === 'contains' ? N.includes(t) : r.how === 'ends' ? N.endsWith(t) : N.startsWith(t)) { hit = { type: r.type || '', item: r.item || 'd0' }; break; }
+  }
+  if (ids && !ids.has(hit.item)) hit.item = ids.has('d0') ? 'd0' : [...ids][0];
+  return hit;
+}
+const kindCounts = list => { const m = {}; for (const u of list || []) if (u.kind) m[u.kind] = (m[u.kind] || 0) + 1; return m; };
+const kindsLine = list => Object.entries(kindCounts(list)).map(([k, n]) => n + ' ' + k.toLowerCase()).join(' · ');
+
 let master = { items: clone(DEF) }, sites = {}, view = 'home', cur = null, q = '', hideZero = false;
 let user = null, localOnly = false, mode = 'local', ready = false, shown = '', pendingRender = false, mergeOnSync = false;
 const dirty = {}, timers = {}, busy = {}, undo = [];
@@ -72,7 +91,7 @@ async function startSync() {
   listeners.push(await FirebaseFirestore.addDocumentSnapshotListener({ reference: base() + '/app/master' }, (ev, err) => {
     if (err || !ev) { setMode('error'); return; }
     const s = ev.snapshot, fc = s.metadata && s.metadata.fromCache;
-    if (s.data && !dirty.master && !busy.master) { master = { items: s.data.items || [] }; saveLocal(); render(); }
+    if (s.data && !dirty.master && !busy.master) { master = { items: s.data.items || [], ...(s.data.rules ? { rules: s.data.rules } : {}) }; saveLocal(); render(); }
     if (!s.data && !fc && !gotM) dirty.master = true; // first time: upload this phone's list
     if (!fc || s.data) { gotM = true; done(); }
   }));
@@ -117,7 +136,7 @@ $('#tundo').onclick = () => { const u = undo.pop(); if (!u) return; sites[u.id] 
 /* ---------- views ---------- */
 function render(force) {
   const ae = document.activeElement;
-  if (!force && ae && ae.id !== 'q' && app.contains(ae) && ae.matches('input,textarea')) { pendingRender = true; return; }
+  if (!force && ae && ae.id !== 'q' && app.contains(ae) && ae.matches('input,textarea,select')) { pendingRender = true; return; }
   const key = view + ':' + cur;
   if (shown !== key) { shown = key; q = ''; shell(); }
   fill(); setMode(mode);
@@ -138,11 +157,14 @@ function shell() {
   <div id="smeta" class="hint" style="margin-top:0"></div><div class="sum" id="sum"></div>
   <div class="tools"><input id="q" type="search" placeholder="Find an item" aria-label="Find an item"><button class="btn tg" data-a="toggle-zero" id="hz">Hide zeros</button></div>
   <div id="list"></div>
-  <div class="bar" style="margin-top:16px"><button class="btn" data-a="add-extra">+ Extra item for this site</button><button class="btn" data-a="add-master">+ Add to master list</button><button class="btn pri" data-a="export-site">Export site to Excel</button></div><span id="mode" hidden></span>`;
+  <div class="bar" style="margin-top:16px"><button class="btn pri" data-a="paste">Paste computer names</button><button class="btn" data-a="add-extra">+ Extra item for this site</button><button class="btn" data-a="add-master">+ Add to master list</button><button class="btn pri" data-a="export-site">Export site to Excel</button></div><span id="mode" hidden></span>`;
   else app.innerHTML = `<div class="top"><button class="ib" data-a="go-home" aria-label="Back to sites">‹</button><h1>Master list</h1><span id="mode"></span></div>
   <p class="hint" style="margin-top:0">These items show up in every site. Rename, regroup or reorder them here; counts already taken stay with their sites.</p>
   <form class="addrow" id="mform"><input id="mname" placeholder="New item, e.g. Projectors" aria-label="New item name" required><input id="mgroup" placeholder="Group" list="groups" aria-label="Group" style="max-width:38%"><button class="btn pri">Add</button></form>
-  <datalist id="groups"></datalist><div id="list" class="list"></div>`;
+  <datalist id="groups"></datalist><div id="list" class="list"></div>
+  <h2 style="font-size:24px;margin:30px 0 4px">Computer name rules</h2>
+  <p class="hint" style="margin-top:4px">When you paste computer names into a site, each name is checked against these rules from top to bottom. The first match sets its type and which item it counts under. Names that match nothing go under Desktop computers.</p>
+  <div id="rules" class="list"></div><div class="bar" style="margin-top:10px"><button class="btn" data-a="r-add">+ Add rule</button></div>`;
   const qi = $('#q'); if (qi) qi.oninput = () => { q = qi.value.trim().toLowerCase(); fill(); };
 }
 
@@ -166,12 +188,15 @@ function fill() {
     const gs = [...new Set(master.items.map(i => i.group).filter(Boolean))];
     $('#groups').innerHTML = gs.map(g => `<option value="${esc(g)}">`).join('');
     L.innerHTML = master.items.length ? master.items.map(i => `<div class="mrow" data-id="${esc(i.id)}"><input class="mn" value="${esc(i.name)}" aria-label="Item name"><input class="mg" value="${esc(i.group || '')}" list="groups" placeholder="Group" aria-label="Group"><button data-a="m-up" aria-label="Move up">↑</button><button data-a="m-down" aria-label="Move down">↓</button><button class="del" data-a="m-del" aria-label="Delete item">✕</button></div>`).join('') : '<div class="empty">No items yet. Add your first one above.</div>';
+    const opts = master.items.map(i => `<option value="${esc(i.id)}">${esc(i.name)}</option>`).join('');
+    $('#rules').innerHTML = rules().map(r => `<div class="rrow" data-r="${esc(r.id)}"><select class="rh" aria-label="Match">${[['starts', 'Starts with'], ['contains', 'Contains'], ['ends', 'Ends with']].map(([v, l]) => `<option value="${v}"${r.how === v ? ' selected' : ''}>${l}</option>`).join('')}</select><input class="rt" value="${esc(r.text)}" placeholder="Text, e.g. E" aria-label="Text to match"><input class="ry" value="${esc(r.type)}" placeholder="Type, e.g. Clinical" aria-label="Type"><select class="ri" aria-label="Count under">${opts.replace(`value="${esc(r.item)}"`, `value="${esc(r.item)}" selected`)}</select><button data-a="r-up" aria-label="Move rule up">↑ Move up</button><button class="del" data-a="r-del">Delete rule</button></div>`).join('') || '<div class="empty">No rules. Pasted names all go under Desktop computers.</div>';
     $('#mform').onsubmit = e => { e.preventDefault(); const n = $('#mname').value.trim(); if (!n) return; master.items.push({ id: uid(), name: n, group: $('#mgroup').value.trim() || 'Other' }); persist('master'); $('#mname').value = ''; fill(); $('#mname').focus(); };
   }
 }
 function rowHTML(s, i) {
   const c = s.counts[i.id] || 0, t = s.targets[i.id], u = (s.units[i.id] || []).length, n = s.inotes[i.id];
-  const meta = [t ? `<span class="${c >= t ? 'met' : ''}">${c} of ${t}</span>` : '', u ? u + ' logged' : '', n ? 'has note' : ''].filter(Boolean).join(' · ');
+  const kl = kindsLine(s.units[i.id]);
+  const meta = [t ? `<span class="${c >= t ? 'met' : ''}">${c} of ${t}</span>` : '', kl || (u ? u + ' logged' : ''), n ? 'has note' : ''].filter(Boolean).join(' · ');
   return `<div class="row${c ? ' on' : ''}" data-id="${esc(i.id)}"><button class="nm" data-a="item">${esc(i.name)}${meta ? `<small>${meta}</small>` : ''}</button><button class="st" data-a="dec" aria-label="Remove one ${esc(i.name)}">−</button><output class="ct">${c}</output><button class="st pl" data-a="inc" aria-label="Add one ${esc(i.name)}">+</button></div>`;
 }
 
@@ -201,12 +226,26 @@ app.addEventListener('click', e => {
       return fill();
     }
     case 'item': return itemSheet(id);
+    case 'paste': return pasteSheet();
+    case 'r-add': master.rules = [...clone(rules()), { id: uid(), how: 'starts', text: '', type: '', item: 'd0' }]; persist('master'); fill(); { const r = app.querySelectorAll('.rrow .rt'); r[r.length - 1].focus(); } return;
+    case 'r-del': case 'r-up': {
+      const rid = b.closest('[data-r]').dataset.r, rs = clone(rules()), k = rs.findIndex(r => r.id === rid);
+      if (a === 'r-del') rs.splice(k, 1); else if (k > 0) [rs[k - 1], rs[k]] = [rs[k], rs[k - 1]];
+      master.rules = rs; persist('master'); return fill();
+    }
     case 'm-up': case 'm-down': { const k = master.items.findIndex(i => i.id === id), j = k + (a === 'm-up' ? -1 : 1); if (j < 0 || j >= master.items.length) return;[master.items[k], master.items[j]] = [master.items[j], master.items[k]]; persist('master'); return fill(); }
     case 'm-del': b.dataset.a = 'm-del-yes'; b.textContent = 'Sure?'; setTimeout(() => { if (b.isConnected) { b.dataset.a = 'm-del'; b.textContent = '✕'; } }, 3000); return;
     case 'm-del-yes': { const it = master.items.find(i => i.id === id); master.items = master.items.filter(i => i.id !== id); persist('master'); toast(`Removed “${it.name}” from the master list`); return fill(); }
   }
 });
 app.addEventListener('change', e => {
+  const rr = e.target.closest('.rrow');
+  if (rr) {
+    const rs = clone(rules()), r = rs.find(x => x.id === rr.dataset.r); if (!r) return;
+    const t = e.target.classList;
+    if (t.contains('rh')) r.how = e.target.value; if (t.contains('rt')) r.text = e.target.value.trim(); if (t.contains('ry')) r.type = e.target.value.trim(); if (t.contains('ri')) r.item = e.target.value;
+    master.rules = rs; persist('master'); return;
+  }
   const r = e.target.closest('.mrow'); if (!r) return; const it = master.items.find(i => i.id === r.dataset.id); if (!it) return;
   if (e.target.classList.contains('mn')) { const v = e.target.value.trim(); if (v) it.name = v; else e.target.value = it.name; }
   if (e.target.classList.contains('mg')) it.group = e.target.value.trim() || 'Other';
@@ -358,7 +397,7 @@ function siteMenu() {
 }
 function textOf(s) {
   fix(s); const L = [s.name, [s.place, s.addr, cityLine(s), s.ticket && 'Ticket ' + s.ticket, s.date].filter(Boolean).join(' · '), ''];
-  for (const i of itemsFor(s)) { const c = s.counts[i.id] || 0, t = s.targets[i.id]; if (c || t) L.push(`${i.name}: ${c}${t ? ' of ' + t : ''}`); }
+  for (const i of itemsFor(s)) { const c = s.counts[i.id] || 0, t = s.targets[i.id]; if (c || t) { const kc = Object.entries(kindCounts(s.units[i.id])).map(([k, n]) => n + ' ' + k).join(', '); L.push(`${i.name}: ${c}${t ? ' of ' + t : ''}${kc ? ' (' + kc + ')' : ''}`); } }
   L.push('', 'Total: ' + totalOf(s)); return L.join('\n');
 }
 
@@ -376,6 +415,50 @@ function addItemForm(extra) {
   });
 }
 
+function pasteSheet() {
+  const s = fix(sites[cur]); let rows = null, txt = '', room = '', plus = true;
+  const nameOf = id => (itemsFor(s).find(i => i.id === id) || {}).name || 'Unknown item';
+  const ruleText = rules().filter(r => r.text).map(r => `${r.how === 'contains' ? 'contains' : r.how === 'ends' ? 'ends with' : 'starts with'} ${r.text} → ${r.type || nameOf(r.item)}`).join(', ');
+  openSheet(() => {
+    if (!rows) {
+      panel.innerHTML = head('Paste computer names') + `<p class="hint" style="margin-top:0">Paste computer names: one per line, or separated by spaces or commas. Each one becomes a logged unit. Rules: ${esc(ruleText) || 'none'}. You can change the rules on the Master list screen.</p>
+      <textarea id="pt" rows="9" placeholder="S263311301&#10;E263311301" autocapitalize="characters">${esc(txt)}</textarea>
+      <button class="btn pri" data-s="prev" style="width:100%;margin-top:10px">Preview</button>`;
+      return;
+    }
+    const ok = rows.filter(r => !r.dup), by = {};
+    for (const r of ok) { const k = (r.type || 'No type') + ' → ' + nameOf(r.item); by[k] = (by[k] || 0) + 1; }
+    panel.innerHTML = head('Check before adding') + `<div class="sum" style="grid-template-columns:repeat(auto-fit,minmax(110px,1fr))">${Object.entries(by).map(([k, n]) => `<div><b>${n}</b><span>${esc(k)}</span></div>`).join('') || '<div><b>0</b><span>new names</span></div>'}</div>
+      <label>Room / location for all of these (optional)<input id="pr" value="${esc(room)}"></label>
+      <label class="ck"><input type="checkbox" id="pp"${plus ? ' checked' : ''}> Also add each one to the tally</label>
+      <div class="bar"><button class="btn pri" data-s="add"${ok.length ? '' : ' disabled'}>Add ${ok.length} unit${ok.length === 1 ? '' : 's'}</button><button class="btn" data-s="back">Back</button></div>
+      <ul class="units">${rows.map(r => `<li><div><b>${esc(r.name)}</b><span>${r.dup ? 'Already logged at this site, will skip' : esc([r.type || 'No type', nameOf(r.item)].join(' · '))}</span></div></li>`).join('')}</ul>`;
+  });
+  setTimeout(() => { const t = $('#pt'); if (t) t.focus(); }, 50);
+  panel.onclick = e => {
+    const b = e.target.closest('[data-s]'); if (!b) return;
+    if (b.dataset.s === 'prev') {
+      txt = $('#pt').value;
+      const seen = new Set(), have = new Set(), ids = new Set(itemsFor(s).map(i => i.id));
+      for (const list of Object.values(s.units)) for (const u of list) if (u.host) have.add(u.host.toUpperCase());
+      rows = [];
+      for (const tok of txt.split(/[\s,;]+/)) {
+        const name = tok.trim().replace(/^["']|["']$/g, '').toUpperCase(); if (!name || seen.has(name)) continue; seen.add(name);
+        rows.push({ name, ...classify(name, ids), dup: have.has(name) });
+      }
+      if (!rows.length) { rows = null; return toast('Paste at least one computer name'); }
+      return redraw();
+    }
+    if (b.dataset.s === 'back') { room = $('#pr').value; plus = $('#pp').checked; rows = null; return redraw(); }
+    if (b.dataset.s === 'add') {
+      room = $('#pr').value.trim(); plus = $('#pp').checked;
+      const ok = rows.filter(r => !r.dup), t0 = Date.now();
+      mut(s, () => ok.forEach((r, k) => { (s.units[r.item] = s.units[r.item] || []).push({ id: uid() + k, host: r.name, kind: r.type, room, t: t0 + k }); if (plus) s.counts[r.item] = (s.counts[r.item] || 0) + 1; }), `Added ${ok.length} computer${ok.length === 1 ? '' : 's'}`);
+      return closeSheet();
+    }
+  };
+}
+
 function itemSheet(id) {
   const s = fix(sites[cur]); let editing = null;
   const it = () => itemsFor(s).find(i => i.id === id);
@@ -388,14 +471,14 @@ function itemSheet(id) {
     <label>Notes for this item at this site<textarea id="i_n" rows="2" placeholder="e.g. 3 in storage, 2 need new power bricks">${esc(s.inotes[id])}</textarea></label>
     <h3>${editing ? 'Edit unit' : 'Log a unit'}</h3>
     <form id="uf"><div class="two"><label>Asset tag<input id="u_tag" value="${esc(ed.tag)}" autocomplete="off"></label><label>Serial number<input id="u_sn" value="${esc(ed.sn)}" autocomplete="off"></label>
-    <label>Computer name<input id="u_host" value="${esc(ed.host)}" autocomplete="off"></label><label>Room / location<input id="u_room" value="${esc(ed.room)}"></label></div>
-    <label>Unit note<input id="u_note" value="${esc(ed.note)}" placeholder="Condition, model, who uses it…"></label>
+    <label>Computer name<input id="u_host" value="${esc(ed.host)}" autocomplete="off" autocapitalize="characters"></label><label>Room / location<input id="u_room" value="${esc(ed.room)}"></label></div>
+    <div class="two"><label>Type<input id="u_kind" value="${esc(ed.kind)}" list="kinds" placeholder="e.g. Clinical"></label><label>Unit note<input id="u_note" value="${esc(ed.note)}" placeholder="Condition, model…"></label></div><datalist id="kinds">${[...new Set(rules().map(r => r.type).filter(Boolean))].map(k => `<option value="${esc(k)}">`).join('')}</datalist>
     ${editing ? '' : '<label class="ck"><input type="checkbox" id="u_plus" checked> Also add 1 to the tally</label>'}
     <div class="bar"><button class="btn pri">${editing ? 'Save unit' : 'Log unit'}</button>${editing ? '<button type="button" class="btn" data-s="ucancel">Cancel</button>' : ''}</div></form>
-    <ul class="units">${u.slice().reverse().map(x => `<li data-u="${esc(x.id)}"><div><b>${esc(x.tag || x.host || x.sn || 'Unit')}</b><span>${[x.sn && 'SN ' + x.sn, x.host, x.room, x.note].filter(Boolean).map(esc).join(' · ') || 'No details'}</span></div><button data-s="uedit">Edit</button><button data-s="udel" aria-label="Delete unit">✕</button></li>`).join('')}</ul>
+    <ul class="units">${u.slice().reverse().map(x => `<li data-u="${esc(x.id)}"><div><b>${esc(x.host || x.tag || x.sn || 'Unit')}</b><span>${[x.kind, x.host && x.tag && 'Tag ' + x.tag, x.sn && 'SN ' + x.sn, x.room, x.note].filter(Boolean).map(esc).join(' · ') || 'No details'}</span></div><button data-s="uedit">Edit</button><button data-s="udel" aria-label="Delete unit">✕</button></li>`).join('')}</ul>
     ${i.x ? `<h3>Extra item</h3><label>Name<input id="x_n" value="${esc(i.name)}"></label><div class="bar"><button class="btn" data-s="promote">Move to master list</button><button class="btn" data-s="xdel" style="color:var(--ac)">Remove from this site</button></div>` : ''}`;
     $('#uf').onsubmit = e => {
-      e.preventDefault(); const v = k => $('#u_' + k).value.trim(); const rec = { tag: v('tag'), sn: v('sn'), host: v('host'), room: v('room'), note: v('note') };
+      e.preventDefault(); const v = k => $('#u_' + k).value.trim(); const rec = { tag: v('tag'), sn: v('sn'), host: v('host'), room: v('room'), note: v('note'), kind: v('kind') };
       if (!Object.values(rec).some(Boolean)) return $('#u_tag').focus();
       if (editing) { mut(s, () => Object.assign(s.units[id].find(x => x.id === editing), rec)); editing = null; redraw(); }
       else { const plus = $('#u_plus').checked; mut(s, () => { (s.units[id] = s.units[id] || []).push({ id: uid(), ...rec, t: Date.now() }); if (plus) s.counts[id] = (s.counts[id] || 0) + 1; }, 'Unit logged' + (plus ? ', tally +1' : '')); redraw(); $('#u_tag').focus(); }
@@ -439,16 +522,18 @@ async function exportXLSX(ids) {
     add(rows, 'Summary', [28, 16, ...list.map(() => 14), 10]);
     add([['Site', 'Department / area', 'Address', 'City', 'County', 'State', 'ZIP', 'Phone', 'Contact', 'Ticket', 'Date', 'Status', 'Total', 'Notes'], ...list.map(s => [s.name, s.place || '', s.addr || '', s.city || '', s.county || '', s.state || '', s.zip || '', s.phone || '', s.contact || '', s.ticket || '', s.date || '', s.done ? 'Done' : 'Open', totalOf(s), s.notes || ''])], 'Sites', [26, 16, 24, 14, 14, 12, 8, 14, 16, 12, 11, 8, 7, 30]);
   }
-  const allU = [['Site', 'Item', 'Asset tag', 'Serial', 'Computer name', 'Room / location', 'Note', 'Logged']];
+  const allU = [['Site', 'Item', 'Type', 'Computer name', 'Asset tag', 'Serial', 'Room / location', 'Note', 'Logged']];
   for (const s of list) {
     const rows = [['Site', s.name], ['Department / area', s.place || ''], ['Address', s.addr || ''], ['City', s.city || ''], ['County', s.county || ''], ['State', s.state || ''], ['ZIP', s.zip || ''], ['Phone', s.phone || ''], ['Ticket / project', s.ticket || ''], ['Contact', s.contact || ''], ['Date', s.date || ''], ['Status', s.done ? 'Done' : 'Open'], ['Notes', s.notes || ''], [], ['Item', 'Group', 'Count', 'Target', 'Remaining', 'Notes']];
     for (const i of itemsFor(s)) { const c = s.counts[i.id] || 0, t = s.targets[i.id] || '', n = s.inotes[i.id] || ''; if (c || t || n) rows.push([i.name, i.group || '', c, t, t ? Math.max(0, t - c) : '', n]); }
     rows.push(['Total', '', totalOf(s)]);
-    const us = []; for (const i of itemsFor(s)) for (const u of s.units[i.id] || []) { us.push([i.name, u.tag || '', u.sn || '', u.host || '', u.room || '', u.note || '', when(u.t)]); allU.push([s.name, ...us[us.length - 1]]); }
-    if (us.length) rows.push([], ['Logged units'], ['Item', 'Asset tag', 'Serial', 'Computer name', 'Room / location', 'Note', 'Logged'], ...us);
+    const bt = []; for (const i of itemsFor(s)) for (const [k, n] of Object.entries(kindCounts(s.units[i.id]))) bt.push([i.name, k, n]);
+    if (bt.length) rows.push([], ['Logged by type'], ['Item', 'Type', 'Count'], ...bt);
+    const us = []; for (const i of itemsFor(s)) for (const u of s.units[i.id] || []) { us.push([i.name, u.kind || '', u.host || '', u.tag || '', u.sn || '', u.room || '', u.note || '', when(u.t)]); allU.push([s.name, ...us[us.length - 1]]); }
+    if (us.length) rows.push([], ['Logged units'], ['Item', 'Type', 'Computer name', 'Asset tag', 'Serial', 'Room / location', 'Note', 'Logged'], ...us);
     add(rows, s.name, [26, 18, 16, 16, 18, 30, 20]);
   }
-  if (list.length > 1 && allU.length > 1) add(allU, 'All logged units', [22, 22, 16, 16, 16, 18, 30, 20]);
+  if (list.length > 1 && allU.length > 1) add(allU, 'All logged units', [22, 22, 12, 18, 16, 16, 18, 30, 20]);
   const filename = (list.length > 1 ? 'Site tally - all sites' : 'Site tally - ' + (safe(list[0].name) || 'site')) + ' - ' + today() + '.xlsx';
   try {
     const data = XLSX.write(wb, { bookType: 'xlsx', type: 'base64' });
