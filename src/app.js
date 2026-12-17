@@ -1,4 +1,4 @@
-import { CapacitorHttp, Capacitor } from '@capacitor/core';
+import { CapacitorHttp, Capacitor, registerPlugin } from '@capacitor/core';
 import { FirebaseAuthentication } from '@capacitor-firebase/authentication';
 import { FirebaseFirestore } from '@capacitor-firebase/firestore';
 import { Geolocation } from '@capacitor/geolocation';
@@ -157,7 +157,7 @@ function shell() {
   <div id="smeta" class="hint" style="margin-top:0"></div><div class="sum" id="sum"></div>
   <div class="tools"><input id="q" type="search" placeholder="Find an item" aria-label="Find an item"><button class="btn tg" data-a="toggle-zero" id="hz">Hide zeros</button></div>
   <div id="list"></div>
-  <div class="bar" style="margin-top:16px"><button class="btn pri" data-a="paste">Paste computer names</button><button class="btn" data-a="add-extra">+ Extra item for this site</button><button class="btn" data-a="add-master">+ Add to master list</button><button class="btn pri" data-a="export-site">Export site to Excel</button></div><span id="mode" hidden></span>`;
+  <div class="bar" style="margin-top:16px"><button class="btn pri" data-a="order">Import purchase order</button><button class="btn" data-a="add-extra">+ Extra item for this site</button><button class="btn" data-a="add-master">+ Add to master list</button><button class="btn pri" data-a="export-site">Export site to Excel</button></div><span id="mode" hidden></span>`;
   else app.innerHTML = `<div class="top"><button class="ib" data-a="go-home" aria-label="Back to sites">‹</button><h1>Master list</h1><span id="mode"></span></div>
   <p class="hint" style="margin-top:0">These items show up in every site. Rename, regroup or reorder them here; counts already taken stay with their sites.</p>
   <div class="bar"><button class="btn pri" data-a="presets">Add from presets</button><button class="btn" data-a="preset-new">Make a preset</button></div>
@@ -228,6 +228,7 @@ app.addEventListener('click', e => {
     }
     case 'item': return itemSheet(id);
     case 'paste': return pasteSheet();
+    case 'order': return orderSheet();
     case 'presets': return presetsSheet();
     case 'preset-new': return presetEditor(false);
     case 'r-add': master.rules = [...clone(rules()), { id: uid(), how: 'starts', text: '', type: '', item: 'd0' }]; persist('master'); fill(); { const r = app.querySelectorAll('.rrow .rt'); r[r.length - 1].focus(); } return;
@@ -379,6 +380,7 @@ function siteMenu() {
     <button data-s="edit">Edit site details</button>
     ${s.addr || s.lat ? `<a href="${esc(maps)}">Directions in Maps</a>` : ''}
     ${s.phone ? `<a href="tel:${esc(s.phone.replace(/[^\d+]/g, ''))}">Call ${esc(s.phone)}</a>` : ''}
+    <button data-s="order">Import a purchase order</button>
     <button data-s="preset">Apply a preset (adds items and targets)</button>
     <button data-s="savepreset">Save this site as a preset</button>
     <button data-s="dup">Duplicate as a new site (same extras and targets, counts at zero)</button>
@@ -391,6 +393,7 @@ function siteMenu() {
     const b = e.target.closest('[data-s]'); if (!b) return;
     switch (b.dataset.s) {
       case 'edit': return siteForm(true);
+      case 'order': return orderSheet();
       case 'preset': return applyPresetSheet();
       case 'savepreset': return presetEditor(true);
       case 'dup': { const id = uid(), n = fix(clone(s)); Object.assign(n, { id, name: s.name + ' (copy)', counts: {}, units: {}, inotes: {}, done: false, date: today(), created: Date.now(), updated: Date.now() }); sites[id] = n; persist('site:' + id); cur = id; closeSheet(); return toast('Duplicated. You are now in the copy.'); }
@@ -531,46 +534,65 @@ function applyPresetSheet() {
 
 panel.addEventListener('change', e => { if (e.target.id === 'f_preset') presetPick = e.target.value; });
 
-function pasteSheet() {
-  const s = fix(sites[cur]); let rows = null, txt = '', room = '', plus = true;
+
+/* ---------- computers: paste names, item sheet ---------- */
+const isComputer = i => i && (i.group === 'Computers' || /computer|laptop|all-in-one|thin client|desktop|workstation/i.test(i.name));
+const NAME_RE = /^[A-Za-z]{0,8}\d{3,}[A-Za-z0-9-]*$/;
+function parseNames(text) {
+  const out = [];
+  for (const line of String(text).split(/\r?\n/)) {
+    const toks = line.trim().split(/[\s,;]+/).filter(Boolean); if (!toks.length) continue;
+    if (toks.every(t => NAME_RE.test(t))) toks.forEach(t => out.push({ name: t.toUpperCase(), room: '' }));
+    else out.push({ name: toks[0].toUpperCase(), room: line.trim().slice(line.trim().indexOf(toks[0]) + toks[0].length).replace(/^[\s,;:\-–]+/, '').trim() });
+  }
+  return out;
+}
+
+function pasteSheet(fixed, text0) {
+  const s = fix(sites[cur]); let rows = null, txt = text0 || '', room = '', plus = true;
   const nameOf = id => (itemsFor(s).find(i => i.id === id) || {}).name || 'Unknown item';
-  const ruleText = rules().filter(r => r.text).map(r => `${r.how === 'contains' ? 'contains' : r.how === 'ends' ? 'ends with' : 'starts with'} ${r.text} → ${r.type || nameOf(r.item)}`).join(', ');
+  const back = () => fixed ? itemSheet(fixed) : closeSheet();
+  const build = () => {
+    const seen = new Set(), have = new Set(), ids = new Set(itemsFor(s).map(i => i.id));
+    for (const list of Object.values(s.units)) for (const u of list) { if (u.host) have.add(u.host.toUpperCase()); if (u.tag) have.add(u.tag.toUpperCase()); }
+    rows = [];
+    for (const p of parseNames(txt)) {
+      if (seen.has(p.name)) continue; seen.add(p.name);
+      const c = classify(p.name, ids);
+      rows.push({ ...p, type: c.type, item: fixed || c.item, dup: have.has(p.name) });
+    }
+    if (!rows.length) { rows = null; toast('Paste at least one computer name'); }
+  };
+  if (txt) build();
   openSheet(() => {
     if (!rows) {
-      panel.innerHTML = head('Paste computer names') + `<p class="hint" style="margin-top:0">Paste computer names: one per line, or separated by spaces or commas. Each one becomes a logged unit. Rules: ${esc(ruleText) || 'none'}. You can change the rules on the Master list screen.</p>
-      <textarea id="pt" rows="9" placeholder="S263311301&#10;E263311301" autocapitalize="characters">${esc(txt)}</textarea>
-      <button class="btn pri" data-s="prev" style="width:100%;margin-top:10px">Preview</button>`;
+      panel.innerHTML = head('Paste computer names') + `<p class="hint" style="margin-top:0">One per line, or separated by spaces or commas. Each name is saved as both the computer name and the asset tag. To add a room, put it after the name on the same line, like “E263311301 Room 12”.</p>
+      <textarea id="pt" rows="9" placeholder="S263311301&#10;E263311301 Room 12" autocapitalize="characters">${esc(txt)}</textarea>
+      <div class="bar"><button class="btn pri" data-s="prev">Preview</button>${fixed ? '<button class="btn" data-s="back">Back</button>' : ''}</div>`;
+      setTimeout(() => { const t = $('#pt'); if (t) t.focus(); }, 50);
       return;
     }
     const ok = rows.filter(r => !r.dup), by = {};
-    for (const r of ok) { const k = (r.type || 'No type') + ' → ' + nameOf(r.item); by[k] = (by[k] || 0) + 1; }
-    panel.innerHTML = head('Check before adding') + `<div class="sum" style="grid-template-columns:repeat(auto-fit,minmax(110px,1fr))">${Object.entries(by).map(([k, n]) => `<div><b>${n}</b><span>${esc(k)}</span></div>`).join('') || '<div><b>0</b><span>new names</span></div>'}</div>
-      <label>Room / location for all of these (optional)<input id="pr" value="${esc(room)}"></label>
+    for (const r of ok) { const k = (r.type || 'No type') + (fixed ? '' : ' → ' + nameOf(r.item)); by[k] = (by[k] || 0) + 1; }
+    panel.innerHTML = head(fixed ? 'Add to ' + nameOf(fixed) : 'Check before adding') + `<div class="sum" style="grid-template-columns:repeat(auto-fit,minmax(110px,1fr))">${Object.entries(by).map(([k, n]) => `<div><b>${n}</b><span>${esc(k)}</span></div>`).join('') || '<div><b>0</b><span>new names</span></div>'}</div>
+      <label>Room / location for names without one (optional)<input id="pr" value="${esc(room)}"></label>
       <label class="ck"><input type="checkbox" id="pp"${plus ? ' checked' : ''}> Also add each one to the tally</label>
-      <div class="bar"><button class="btn pri" data-s="add"${ok.length ? '' : ' disabled'}>Add ${ok.length} unit${ok.length === 1 ? '' : 's'}</button><button class="btn" data-s="back">Back</button></div>
-      <ul class="units">${rows.map(r => `<li><div><b>${esc(r.name)}</b><span>${r.dup ? 'Already logged at this site, will skip' : esc([r.type || 'No type', nameOf(r.item)].join(' · '))}</span></div></li>`).join('')}</ul>`;
+      <div class="bar"><button class="btn pri" data-s="add"${ok.length ? '' : ' disabled'}>Add ${ok.length} computer${ok.length === 1 ? '' : 's'}</button><button class="btn" data-s="edit">Edit list</button></div>
+      <ul class="units">${rows.map(r => `<li><div><b>${esc(r.name)}</b><span>${r.dup ? 'Already logged at this site, will skip' : esc([r.type || 'No type', fixed ? '' : nameOf(r.item), r.room].filter(Boolean).join(' · '))}</span></div></li>`).join('')}</ul>`;
   });
-  setTimeout(() => { const t = $('#pt'); if (t) t.focus(); }, 50);
+  panel.onchange = null;
   panel.onclick = e => {
     const b = e.target.closest('[data-s]'); if (!b) return;
-    if (b.dataset.s === 'prev') {
-      txt = $('#pt').value;
-      const seen = new Set(), have = new Set(), ids = new Set(itemsFor(s).map(i => i.id));
-      for (const list of Object.values(s.units)) for (const u of list) if (u.host) have.add(u.host.toUpperCase());
-      rows = [];
-      for (const tok of txt.split(/[\s,;]+/)) {
-        const name = tok.trim().replace(/^["']|["']$/g, '').toUpperCase(); if (!name || seen.has(name)) continue; seen.add(name);
-        rows.push({ name, ...classify(name, ids), dup: have.has(name) });
+    switch (b.dataset.s) {
+      case 'prev': txt = $('#pt').value; build(); return redraw();
+      case 'back': return back();
+      case 'edit': room = $('#pr').value; plus = $('#pp').checked; rows = null; return redraw();
+      case 'add': {
+        room = $('#pr').value.trim(); plus = $('#pp').checked;
+        const ok = rows.filter(r => !r.dup), t0 = Date.now();
+        mut(s, () => ok.forEach((r, k) => { (s.units[r.item] = s.units[r.item] || []).push({ id: uid() + k, host: r.name, tag: r.name, kind: r.type, room: r.room || room, t: t0 + k }); if (plus) s.counts[r.item] = (s.counts[r.item] || 0) + 1; }), `Added ${ok.length} computer${ok.length === 1 ? '' : 's'}`);
+        return back();
       }
-      if (!rows.length) { rows = null; return toast('Paste at least one computer name'); }
-      return redraw();
-    }
-    if (b.dataset.s === 'back') { room = $('#pr').value; plus = $('#pp').checked; rows = null; return redraw(); }
-    if (b.dataset.s === 'add') {
-      room = $('#pr').value.trim(); plus = $('#pp').checked;
-      const ok = rows.filter(r => !r.dup), t0 = Date.now();
-      mut(s, () => ok.forEach((r, k) => { (s.units[r.item] = s.units[r.item] || []).push({ id: uid() + k, host: r.name, kind: r.type, room, t: t0 + k }); if (plus) s.counts[r.item] = (s.counts[r.item] || 0) + 1; }), `Added ${ok.length} computer${ok.length === 1 ? '' : 's'}`);
-      return closeSheet();
     }
   };
 }
@@ -581,23 +603,32 @@ function itemSheet(id) {
   if (!it()) return;
   openSheet(() => {
     const i = it(); if (!i) return closeSheet();
+    const pc = isComputer(i);
     const c = s.counts[id] || 0, t = s.targets[id] ?? '', u = s.units[id] || [], ed = editing && u.find(x => x.id === editing) || {};
     panel.innerHTML = head(i.name) + `<div class="big"><button data-s="dec" aria-label="Remove one">−</button><output>${c}</output><button data-s="inc" class="pl" aria-label="Add one">+</button></div>
     <div class="two"><label>Exact count<input id="i_c" type="number" inputmode="numeric" min="0" value="${c}"></label><label>Target / expected<input id="i_t" type="number" inputmode="numeric" min="0" value="${esc(t)}" placeholder="Optional"></label></div>
     <label>Notes for this item at this site<textarea id="i_n" rows="2" placeholder="e.g. 3 in storage, 2 need new power bricks">${esc(s.inotes[id])}</textarea></label>
-    <h3>${editing ? 'Edit unit' : 'Log a unit'}</h3>
-    <form id="uf"><div class="two"><label>Asset tag<input id="u_tag" value="${esc(ed.tag)}" autocomplete="off"></label><label>Serial number<input id="u_sn" value="${esc(ed.sn)}" autocomplete="off"></label>
-    <label>Computer name<input id="u_host" value="${esc(ed.host)}" autocomplete="off" autocapitalize="characters"></label><label>Room / location<input id="u_room" value="${esc(ed.room)}"></label></div>
-    <div class="two"><label>Type<input id="u_kind" value="${esc(ed.kind)}" list="kinds" placeholder="e.g. Clinical"></label><label>Unit note<input id="u_note" value="${esc(ed.note)}" placeholder="Condition, model…"></label></div><datalist id="kinds">${[...new Set(rules().map(r => r.type).filter(Boolean))].map(k => `<option value="${esc(k)}">`).join('')}</datalist>
+    ${pc && !editing ? `<h3>Paste computer names</h3><p class="hint" style="margin:2px 0 6px">Paste a list like S263311301, E263311301. Each becomes a unit with that name as its computer name and asset tag; E is clinical, S is business, BCA is BCA (change rules on the Master list screen).</p>
+    <textarea id="i_paste" rows="4" placeholder="S263311301&#10;E263311301" autocapitalize="characters"></textarea><button class="btn pri" data-s="paste" style="width:100%;margin-top:8px">Preview names</button>` : ''}
+    <h3>${editing ? 'Edit unit' : pc ? 'Or log one computer' : 'Log a unit'}</h3>
+    <form id="uf"><div class="two">
+    ${pc ? `<label>Computer name / asset tag<input id="u_host" value="${esc(ed.host)}" autocomplete="off" autocapitalize="characters" placeholder="e.g. E263311301"></label><label>Asset tag, if different<input id="u_tag" value="${esc(ed.tag && ed.tag !== ed.host ? ed.tag : '')}" autocomplete="off" autocapitalize="characters"></label>`
+        : `<label>Asset tag<input id="u_tag" value="${esc(ed.tag)}" autocomplete="off"></label><label>Computer / device name<input id="u_host" value="${esc(ed.host)}" autocomplete="off" autocapitalize="characters"></label>`}
+    <label>Room / location<input id="u_room" value="${esc(ed.room)}"></label><label>Port / connected to<input id="u_port" value="${esc(ed.port)}" placeholder="e.g. 3A-12, switch port, dock"></label>
+    <label>Serial number<input id="u_sn" value="${esc(ed.sn)}" autocomplete="off"></label><label>Type<input id="u_kind" value="${esc(ed.kind)}" list="kinds" placeholder="e.g. Clinical"></label></div>
+    <label>Unit note<input id="u_note" value="${esc(ed.note)}" placeholder="Condition, model, who uses it…"></label>
+    <datalist id="kinds">${[...new Set(rules().map(r => r.type).filter(Boolean))].map(k => `<option value="${esc(k)}">`).join('')}</datalist>
     ${editing ? '' : '<label class="ck"><input type="checkbox" id="u_plus" checked> Also add 1 to the tally</label>'}
     <div class="bar"><button class="btn pri">${editing ? 'Save unit' : 'Log unit'}</button>${editing ? '<button type="button" class="btn" data-s="ucancel">Cancel</button>' : ''}</div></form>
-    <ul class="units">${u.slice().reverse().map(x => `<li data-u="${esc(x.id)}"><div><b>${esc(x.host || x.tag || x.sn || 'Unit')}</b><span>${[x.kind, x.host && x.tag && 'Tag ' + x.tag, x.sn && 'SN ' + x.sn, x.room, x.note].filter(Boolean).map(esc).join(' · ') || 'No details'}</span></div><button data-s="uedit">Edit</button><button data-s="udel" aria-label="Delete unit">✕</button></li>`).join('')}</ul>
+    <ul class="units">${u.slice().reverse().map(x => `<li data-u="${esc(x.id)}"><div><b>${esc(x.host || x.tag || x.sn || 'Unit')}</b><span>${[x.kind, x.tag && x.tag !== x.host && 'Tag ' + x.tag, x.sn && 'SN ' + x.sn, x.room, x.port && 'Port ' + x.port, x.note].filter(Boolean).map(esc).join(' · ') || 'No details'}</span></div><button data-s="uedit">Edit</button><button data-s="udel" aria-label="Delete unit">✕</button></li>`).join('')}</ul>
     ${i.x ? `<h3>Extra item</h3><label>Name<input id="x_n" value="${esc(i.name)}"></label><div class="bar"><button class="btn" data-s="promote">Move to master list</button><button class="btn" data-s="xdel" style="color:var(--ac)">Remove from this site</button></div>` : ''}`;
     $('#uf').onsubmit = e => {
-      e.preventDefault(); const v = k => $('#u_' + k).value.trim(); const rec = { tag: v('tag'), sn: v('sn'), host: v('host'), room: v('room'), note: v('note'), kind: v('kind') };
-      if (!Object.values(rec).some(Boolean)) return $('#u_tag').focus();
+      e.preventDefault(); const v = k => $('#u_' + k).value.trim();
+      const rec = { tag: v('tag'), sn: v('sn'), host: v('host'), room: v('room'), port: v('port'), note: v('note'), kind: v('kind') };
+      if (pc) { rec.host = rec.host.toUpperCase(); rec.tag = (rec.tag || rec.host).toUpperCase(); if (!rec.host) rec.host = rec.tag; if (!rec.kind && rec.host) rec.kind = classify(rec.host).type; }
+      if (!Object.values(rec).some(Boolean)) return $('#u_' + (pc ? 'host' : 'tag')).focus();
       if (editing) { mut(s, () => Object.assign(s.units[id].find(x => x.id === editing), rec)); editing = null; redraw(); }
-      else { const plus = $('#u_plus').checked; mut(s, () => { (s.units[id] = s.units[id] || []).push({ id: uid(), ...rec, t: Date.now() }); if (plus) s.counts[id] = (s.counts[id] || 0) + 1; }, 'Unit logged' + (plus ? ', tally +1' : '')); redraw(); $('#u_tag').focus(); }
+      else { const plus = $('#u_plus').checked; mut(s, () => { (s.units[id] = s.units[id] || []).push({ id: uid(), ...rec, t: Date.now() }); if (plus) s.counts[id] = (s.counts[id] || 0) + 1; }, 'Unit logged' + (plus ? ', tally +1' : '')); redraw(); $('#u_' + (pc ? 'host' : 'tag')).focus(); }
     };
   });
   panel.onclick = e => {
@@ -605,7 +636,8 @@ function itemSheet(id) {
     switch (b.dataset.s) {
       case 'inc': mut(s, () => s.counts[id] = (s.counts[id] || 0) + 1); return redraw();
       case 'dec': if (s.counts[id]) mut(s, () => { s.counts[id]--; if (!s.counts[id]) delete s.counts[id]; }); return redraw();
-      case 'uedit': editing = uu; redraw(); return $('#u_tag').focus();
+      case 'paste': { const t = $('#i_paste').value; if (!t.trim()) return $('#i_paste').focus(); return pasteSheet(id, t); }
+      case 'uedit': editing = uu; redraw(); return panel.querySelector('#uf input').focus();
       case 'ucancel': editing = null; return redraw();
       case 'udel': mut(s, () => s.units[id] = s.units[id].filter(x => x.id !== uu), 'Unit removed (tally unchanged)'); return redraw();
       case 'promote': { const i = it(); mut(s, () => s.extra = s.extra.filter(x => x.id !== id)); master.items.push({ id, name: i.name, group: 'Other' }); persist('master'); toast(`“${i.name}” is now on the master list`); return closeSheet(); }
@@ -619,6 +651,163 @@ function itemSheet(id) {
     if (t.id === 'i_n') { const v = t.value.trim(); mut(s, () => { if (v) s.inotes[id] = v; else delete s.inotes[id]; }); }
     if (t.id === 'x_n') { const v = t.value.trim(); if (v) mut(s, () => s.extra.find(x => x.id === id).name = v); redraw(); }
   };
+}
+
+/* ---------- purchase order import ---------- */
+const DESC_MAP = [
+  [/MONITOR ARM|DUAL ARM|ARM MOUNT/, 'Monitor arms', 'Mounting'],
+  [/WALL MOUNT/, 'Wall mounts', 'Mounting'],
+  [/VESA|MOUNT|BRACKET/, 'VESA mounts', 'Mounting'],
+  [/DOCK/, 'Docking stations', 'Peripherals'],
+  [/SURGE/, 'Surge protectors', 'Power'],
+  [/\bUPS\b|BATTERY BACKUP/, 'UPS / battery backups', 'Power'],
+  [/EXTENSION CORD|POWER CORD|POWER CABLE|POWER STRIP/, 'Power cords', 'Cables'],
+  [/HOOK AND LOOP|HOOK & LOOP|CABLE (TIE|WRAP|MANAGEMENT)|VELCRO|ZIP TIE/, 'Cable ties', 'Cables'],
+  [/HDMI|DISPLAYPORT|\bDP\b|VGA|DVI|VIDEO (ADAPTER|CONVERTER|CABLE)/, 'HDMI cables / adapters', 'Cables'],
+  [/CAT ?6|CAT ?5|ETHERNET|PATCH CABLE|NETWORK CABLE/, 'Network cables', 'Cables'],
+  [/USB.*HUB|\bHUB\b/, 'USB hubs', 'Peripherals'],
+  [/HEADSET|\bH\d{3}E?\b|EARBUD/, 'Headsets', 'Peripherals'],
+  [/WEB ?CAM|\bC9\d\dE?\b|BRIO|CAMERA/, 'Webcams', 'Peripherals'],
+  [/RFID|BADGE|PROX|CARD READER|AIR ?ID/, 'Badge readers', 'Peripherals'],
+  [/SCANNER|HONEYWELL|\bDS\d{4}/, 'Barcode scanners', 'Peripherals'],
+  [/SIGNATURE|TOPAZ/, 'Signature pads', 'Peripherals'],
+  [/KEYBOARD/, 'Keyboards', 'Peripherals'],
+  [/\bMOUSE\b|\bMICE\b/, 'Mice', 'Peripherals'],
+  [/WRISTBAND/, 'Wristband printers', 'Printing'],
+  [/LABEL PRINTER|ZEBRA|\bZD\d{3}/, 'Label printers', 'Printing'],
+  [/TONER|INK CARTRIDGE/, 'Toner / supplies', 'Printing'],
+  [/PRINTER/, 'Printers', 'Printing'],
+  [/\bTV\b|TELEVISION/, 'TVs', 'Displays'],
+  [/PROJECTOR/, 'Projectors', 'Displays'],
+  [/LAPTOP|NOTEBOOK|THINKPAD|LATITUDE|ELITEBOOK|PROBOOK/, 'Laptops', 'Computers'],
+  [/ALL[- ]IN[- ]ONE|\bAIO\b/, 'All-in-ones', 'Computers'],
+  [/THIN CLIENT|WYSE|IGEL/, 'Thin clients', 'Computers'],
+  [/\bM\d{2,3}Q\b|TINY|THINKCENTRE|OPTIPLEX|ELITEDESK|PRODESK|DESKTOP|MICRO PC|MINI PC/, 'Desktop computers', 'Computers'],
+  [/MONITOR|\bLED\b|\bLCD\b|\d{2} ?IN\b|\d{2}"|VIEWSONIC|DISPLAY/, 'Monitors', 'Displays'],
+  [/ACCESS POINT/, 'Access points', 'Network'],
+  [/SWITCH/, 'Network switches', 'Network'],
+  [/SPEAKER/, 'Speakers', 'Peripherals'],
+  [/PHONE/, 'Desk phones', 'Phones'],
+];
+function mapDesc(desc) {
+  const D = String(desc).toUpperCase();
+  for (const [re, name, group] of DESC_MAP) if (re.test(D)) return { name, group };
+  const words = String(desc).toLowerCase().replace(/[^a-z0-9 .\/-]/g, ' ').split(/\s+/).filter(Boolean).slice(0, 5).join(' ');
+  return { name: words.charAt(0).toUpperCase() + words.slice(1) || 'Other item', group: 'Other' };
+}
+const UNIT_RE = /^(EA|EACH|BX|BOX|PK|PKG|CS|CASE|PR|RL|ROLL|ST|SET)\.?$/i;
+function parseOrderText(text) {
+  const ticket = (String(text).match(/RITM\d+/i) || [''])[0].toUpperCase();
+  const lines = [], rx = /^\s*(\d{1,4})\s+(EA|EACH|BX|BOX|PK|PKG|CS|CASE|PR|RL|ROLL|ST|SET)\.?\s+(\d{4,}\s+)?(.+)$/i;
+  let curL = null, cont = 0;
+  for (const raw of String(text).split(/\r?\n/)) {
+    const line = raw.replace(/\t+/g, ' ').trim();
+    if (!line) { curL = null; continue; }
+    const m = line.match(rx);
+    if (m) { curL = { qty: +m[1], itemId: (m[3] || '').trim(), desc: m[4].trim() }; lines.push(curL); cont = 0; continue; }
+    if (curL && cont < 3 && line === line.toUpperCase() && /[A-Z]/.test(line) && !/^(RITM|REQ|BB|PO|INC)\d/i.test(line) && !/^\d+ of \d+$/i.test(line) && !/ACQUISITION|SHIP TO|BILL TO/i.test(line)) { curL.desc += ' ' + line; cont++; }
+    else curL = null;
+  }
+  if (!lines.length) for (const raw of String(text).split(/\r?\n/)) { const m = raw.trim().match(/^(\d{1,4})\s*[x×]?\s+([A-Za-z].{3,})$/); if (m) lines.push({ qty: +m[1], itemId: '', desc: m[2].trim() }); }
+  return { ticket, lines };
+}
+function orderFromOcrLines(res) {
+  const L = (res.lines || []).map(l => ({ ...l, t: String(l.t).trim(), cy: (l.y + l.b) / 2, h: l.b - l.y }));
+  const ticket = ((L.find(l => /RITM\d+/i.test(l.t)) || {}).t || '').match(/RITM\d+/i)?.[0]?.toUpperCase() || '';
+  const anchors = L.filter(l => UNIT_RE.test(l.t)).sort((a, b) => a.y - b.y);
+  if (!anchors.length) {
+    const rows = []; for (const l of [...L].sort((a, b) => a.y - b.y)) { const r = rows.find(r => Math.abs(r.cy - l.cy) < l.h * 0.6); if (r) r.items.push(l); else rows.push({ cy: l.cy, items: [l] }); }
+    return parseOrderText(rows.map(r => r.items.sort((a, b) => a.x - b.x).map(i => i.t).join(' ')).join('\n'));
+  }
+  const lines = anchors.map((a, k) => {
+    const same = l => Math.abs(l.cy - a.cy) < a.h * 0.8;
+    const qty = L.filter(l => l.r <= a.x + 2 && same(l) && /^\d{1,4}$/.test(l.t)).sort((p, q) => q.r - p.r)[0];
+    const id = L.filter(l => l.x >= a.r - 2 && same(l) && /^\d{4,}$/.test(l.t)).sort((p, q) => p.x - q.x)[0];
+    const left = (id ? id.r : a.r) + 4, top = a.y - a.h * 0.6, bottom = anchors[k + 1] ? anchors[k + 1].y - a.h * 0.6 : a.b + a.h * 6;
+    const desc = L.filter(l => l !== id && l.x >= left && l.y >= top && l.y < bottom && !/^\d+ of \d+$/i.test(l.t) && !/^(RITM|BB)\d/i.test(l.t))
+      .sort((p, q) => Math.abs(p.y - q.y) < a.h * 0.5 ? p.x - q.x : p.y - q.y).map(l => l.t).join(' ');
+    return { qty: qty ? +qty.t : 1, itemId: id ? id.t : '', desc };
+  }).filter(l => l.desc);
+  return { ticket, lines };
+}
+
+function orderSheet() {
+  const s = fix(sites[cur]); let rows = null, ticket = '', reading = false, mode = 'target', notes = true, toM = true;
+  const opts = r => {
+    const list = [...master.items, ...s.extra.map(x => ({ ...x, group: 'Only at this site' }))];
+    return list.map(i => `<option value="${esc(i.id)}"${r.sel === i.id ? ' selected' : ''}>${esc(i.name)}</option>`).join('') + `<option value="new"${r.sel === 'new' ? ' selected' : ''}>New item: ${esc(r.newName)}</option>`;
+  };
+  const load = o => {
+    ticket = o.ticket || '';
+    rows = (o.lines || []).filter(l => l.desc).map(l => {
+      const m = mapDesc(l.desc), ex = findMaster(m.name) || s.extra.find(x => x.name.toLowerCase() === m.name.toLowerCase());
+      return { qty: Math.max(1, parseInt(l.qty) || 1), desc: l.desc, itemId: l.itemId || '', crossed: !!l.crossed, on: true, newName: m.name, group: m.group, sel: ex ? ex.id : 'new' };
+    });
+    if (!rows.length) { rows = null; toast('Couldn’t find any order lines. Try a clearer picture, or paste the text.'); }
+  };
+  openSheet(() => {
+    if (!rows) {
+      panel.innerHTML = head('Import purchase order') + `<p class="hint" style="margin-top:0">Take a photo or pick a screenshot of the order, or paste its text. Each line is matched to an item (a ViewSonic 24" goes to Monitors, a Tiny VESA mount to VESA mounts). You check everything before it's added. For a multi-page order, import each page; quantities add up.</p>
+      <label class="btn pri filebtn">${reading ? 'Reading the order…' : 'Photo or screenshot'}<input type="file" accept="image/*" id="of" hidden${reading ? ' disabled' : ''}></label>
+      <label>Or paste the order text<textarea id="ot" rows="6" placeholder="13 EA 8475733 VIEWSONIC VX2467-MHD-LED 24IN"></textarea></label>
+      <button class="btn" data-s="parse" style="width:100%">Read pasted text</button>`;
+      return;
+    }
+    const on = rows.filter(r => r.on);
+    panel.innerHTML = head('Check the order') + `<p class="hint" style="margin-top:0">${rows.length} line${rows.length === 1 ? '' : 's'} found${ticket ? ' · ' + esc(ticket) : ''}. Untick lines you don't want and fix any item that's matched wrong.</p>
+    <div class="radio"><label class="ck"><input type="radio" name="om" value="target"${mode === 'target' ? ' checked' : ''}> Quantities are targets (expected)</label><label class="ck"><input type="radio" name="om" value="count"${mode === 'count' ? ' checked' : ''}> Add to counts</label></div>
+    <label class="ck"><input type="checkbox" id="onotes"${notes ? ' checked' : ''}> Save the order descriptions in each item's notes</label>
+    <label class="ck"><input type="checkbox" id="otm"${toM ? ' checked' : ''}> Put new items on the master list (untick for this site only)</label>
+    <div>${rows.map((r, k) => `<div class="orow" data-k="${k}"><label class="ck"><input type="checkbox" data-f="on"${r.on ? ' checked' : ''}> <span>${esc(r.desc)}${r.itemId ? ` <small>#${esc(r.itemId)}</small>` : ''}${r.crossed ? ' <small>(crossed out on the order)</small>' : ''}</span></label>
+      <div class="two2"><input type="number" inputmode="numeric" min="1" data-f="qty" value="${r.qty}" aria-label="Quantity"><select data-f="sel" aria-label="Count under">${opts(r)}</select></div></div>`).join('')}</div>
+    <div class="bar" style="margin-top:12px"><button class="btn pri" data-s="apply"${on.length ? '' : ' disabled'}>Add ${on.length} line${on.length === 1 ? '' : 's'} to ${esc(s.name)}</button><button class="btn" data-s="again">Start over</button></div>`;
+  });
+  panel.onchange = async e => {
+    const t = e.target;
+    if (t.id === 'of' && t.files && t.files[0]) {
+      reading = true; redraw();
+      try { load(await orderFromImage(t.files[0])); } catch (err) { toast(String(err && err.message || err)); }
+      reading = false; return redraw();
+    }
+    if (t.name === 'om') mode = t.value;
+    if (t.id === 'onotes') notes = t.checked;
+    if (t.id === 'otm') toM = t.checked;
+    const row = t.closest('[data-k]'); if (!row) return; const r = rows[+row.dataset.k];
+    if (t.dataset.f === 'on') { r.on = t.checked; const b = panel.querySelector('[data-s=apply]'); const n = rows.filter(x => x.on).length; b.textContent = `Add ${n} line${n === 1 ? '' : 's'} to ${s.name}`; b.disabled = !n; }
+    if (t.dataset.f === 'qty') r.qty = Math.max(1, parseInt(t.value) || 1);
+    if (t.dataset.f === 'sel') r.sel = t.value;
+  };
+  panel.onclick = e => {
+    const b = e.target.closest('[data-s]'); if (!b) return;
+    if (b.dataset.s === 'parse') { load(parseOrderText($('#ot').value)); return redraw(); }
+    if (b.dataset.s === 'again') { rows = null; return redraw(); }
+    if (b.dataset.s === 'apply') {
+      let mAdded = false, n = 0;
+      mut(s, () => {
+        for (const r of rows) {
+          if (!r.on) continue;
+          let id = r.sel;
+          if (id === 'new') {
+            const ex = findMaster(r.newName) || s.extra.find(x => x.name.toLowerCase() === r.newName.toLowerCase());
+            if (ex) id = ex.id; else { const it = { id: uid(), name: r.newName }; if (toM) { it.group = r.group; master.items.push(it); mAdded = true; } else s.extra.push(it); id = it.id; }
+          }
+          if (mode === 'count') s.counts[id] = (s.counts[id] || 0) + r.qty; else s.targets[id] = (s.targets[id] || 0) + r.qty;
+          if (notes) s.inotes[id] = (s.inotes[id] ? s.inotes[id] + '\n' : '') + `${r.qty} × ${r.desc}${r.itemId ? ' (#' + r.itemId + ')' : ''}${ticket ? ' · ' + ticket : ''}`;
+          n++;
+        }
+        if (ticket && !s.ticket) s.ticket = ticket;
+      }, `Imported ${n} order line${n === 1 ? '' : 's'}`);
+      if (mAdded) persist('master');
+      return closeSheet();
+    }
+  };
+}
+
+const Ocr = registerPlugin('Ocr');
+async function orderFromImage(file) {
+  const b64 = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1]); r.onerror = () => rej(new Error('Couldn’t open that picture')); r.readAsDataURL(file); });
+  let out; try { out = await Ocr.read({ image: b64 }); } catch (e) { throw new Error('Couldn’t read that picture: ' + (e && e.message || e)); }
+  return orderFromOcrLines(out);
 }
 
 /* ---------- Excel export (shared via Android share sheet) ---------- */
@@ -638,15 +827,15 @@ async function exportXLSX(ids) {
     add(rows, 'Summary', [28, 16, ...list.map(() => 14), 10]);
     add([['Site', 'Department / area', 'Address', 'City', 'County', 'State', 'ZIP', 'Phone', 'Contact', 'Ticket', 'Date', 'Status', 'Total', 'Notes'], ...list.map(s => [s.name, s.place || '', s.addr || '', s.city || '', s.county || '', s.state || '', s.zip || '', s.phone || '', s.contact || '', s.ticket || '', s.date || '', s.done ? 'Done' : 'Open', totalOf(s), s.notes || ''])], 'Sites', [26, 16, 24, 14, 14, 12, 8, 14, 16, 12, 11, 8, 7, 30]);
   }
-  const allU = [['Site', 'Item', 'Type', 'Computer name', 'Asset tag', 'Serial', 'Room / location', 'Note', 'Logged']];
+  const allU = [['Site', 'Item', 'Type', 'Computer name', 'Asset tag', 'Serial', 'Room / location', 'Port / connected to', 'Note', 'Logged']];
   for (const s of list) {
     const rows = [['Site', s.name], ['Department / area', s.place || ''], ['Address', s.addr || ''], ['City', s.city || ''], ['County', s.county || ''], ['State', s.state || ''], ['ZIP', s.zip || ''], ['Phone', s.phone || ''], ['Ticket / project', s.ticket || ''], ['Contact', s.contact || ''], ['Date', s.date || ''], ['Status', s.done ? 'Done' : 'Open'], ['Notes', s.notes || ''], [], ['Item', 'Group', 'Count', 'Target', 'Remaining', 'Notes']];
     for (const i of itemsFor(s)) { const c = s.counts[i.id] || 0, t = s.targets[i.id] || '', n = s.inotes[i.id] || ''; if (c || t || n) rows.push([i.name, i.group || '', c, t, t ? Math.max(0, t - c) : '', n]); }
     rows.push(['Total', '', totalOf(s)]);
     const bt = []; for (const i of itemsFor(s)) for (const [k, n] of Object.entries(kindCounts(s.units[i.id]))) bt.push([i.name, k, n]);
     if (bt.length) rows.push([], ['Logged by type'], ['Item', 'Type', 'Count'], ...bt);
-    const us = []; for (const i of itemsFor(s)) for (const u of s.units[i.id] || []) { us.push([i.name, u.kind || '', u.host || '', u.tag || '', u.sn || '', u.room || '', u.note || '', when(u.t)]); allU.push([s.name, ...us[us.length - 1]]); }
-    if (us.length) rows.push([], ['Logged units'], ['Item', 'Type', 'Computer name', 'Asset tag', 'Serial', 'Room / location', 'Note', 'Logged'], ...us);
+    const us = []; for (const i of itemsFor(s)) for (const u of s.units[i.id] || []) { us.push([i.name, u.kind || '', u.host || '', u.tag || '', u.sn || '', u.room || '', u.port || '', u.note || '', when(u.t)]); allU.push([s.name, ...us[us.length - 1]]); }
+    if (us.length) rows.push([], ['Logged units'], ['Item', 'Type', 'Computer name', 'Asset tag', 'Serial', 'Room / location', 'Port / connected to', 'Note', 'Logged'], ...us);
     add(rows, s.name, [26, 18, 16, 16, 18, 30, 20]);
   }
   if (list.length > 1 && allU.length > 1) add(allU, 'All logged units', [22, 22, 12, 18, 16, 16, 18, 30, 20]);
