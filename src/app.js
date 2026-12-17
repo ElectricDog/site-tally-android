@@ -91,7 +91,7 @@ async function startSync() {
   listeners.push(await FirebaseFirestore.addDocumentSnapshotListener({ reference: base() + '/app/master' }, (ev, err) => {
     if (err || !ev) { setMode('error'); return; }
     const s = ev.snapshot, fc = s.metadata && s.metadata.fromCache;
-    if (s.data && !dirty.master && !busy.master) { master = { items: s.data.items || [], ...(s.data.rules ? { rules: s.data.rules } : {}) }; saveLocal(); render(); }
+    if (s.data && !dirty.master && !busy.master) { master = { items: s.data.items || [], ...(s.data.rules ? { rules: s.data.rules } : {}), ...(s.data.presets ? { presets: s.data.presets } : {}) }; saveLocal(); render(); }
     if (!s.data && !fc && !gotM) dirty.master = true; // first time: upload this phone's list
     if (!fc || s.data) { gotM = true; done(); }
   }));
@@ -160,6 +160,7 @@ function shell() {
   <div class="bar" style="margin-top:16px"><button class="btn pri" data-a="paste">Paste computer names</button><button class="btn" data-a="add-extra">+ Extra item for this site</button><button class="btn" data-a="add-master">+ Add to master list</button><button class="btn pri" data-a="export-site">Export site to Excel</button></div><span id="mode" hidden></span>`;
   else app.innerHTML = `<div class="top"><button class="ib" data-a="go-home" aria-label="Back to sites">‹</button><h1>Master list</h1><span id="mode"></span></div>
   <p class="hint" style="margin-top:0">These items show up in every site. Rename, regroup or reorder them here; counts already taken stay with their sites.</p>
+  <div class="bar"><button class="btn pri" data-a="presets">Add from presets</button><button class="btn" data-a="preset-new">Make a preset</button></div>
   <form class="addrow" id="mform"><input id="mname" placeholder="New item, e.g. Projectors" aria-label="New item name" required><input id="mgroup" placeholder="Group" list="groups" aria-label="Group" style="max-width:38%"><button class="btn pri">Add</button></form>
   <datalist id="groups"></datalist><div id="list" class="list"></div>
   <h2 style="font-size:24px;margin:30px 0 4px">Computer name rules</h2>
@@ -227,6 +228,8 @@ app.addEventListener('click', e => {
     }
     case 'item': return itemSheet(id);
     case 'paste': return pasteSheet();
+    case 'presets': return presetsSheet();
+    case 'preset-new': return presetEditor(false);
     case 'r-add': master.rules = [...clone(rules()), { id: uid(), how: 'starts', text: '', type: '', item: 'd0' }]; persist('master'); fill(); { const r = app.querySelectorAll('.rrow .rt'); r[r.length - 1].focus(); } return;
     case 'r-del': case 'r-up': {
       const rid = b.closest('[data-r]').dataset.r, rs = clone(rules()), k = rs.findIndex(r => r.id === rid);
@@ -255,7 +258,7 @@ app.addEventListener('change', e => {
 /* ---------- sheets ---------- */
 let redraw = null;
 function openSheet(draw) { redraw = draw; draw(); sheet.hidden = false; }
-function closeSheet() { sheet.hidden = true; redraw = null; panel.innerHTML = ''; panel.onclick = panel.onchange = null; render(true); }
+function closeSheet() { presetPick = ''; sheet.hidden = true; redraw = null; panel.innerHTML = ''; panel.onclick = panel.onchange = null; render(true); }
 sheet.addEventListener('click', e => { if (e.target.closest('[data-close]')) closeSheet(); });
 const head = t => `<div class="sh"><h2>${esc(t)}</h2><button class="x" data-close aria-label="Close">×</button></div>`;
 
@@ -329,13 +332,13 @@ function siteForm(edit) {
     <div class="two">${field('contact', 'On-site contact')}${field('phone', 'Phone', 'inputmode="tel"')}</div>
     <div class="two">${field('date', 'Date', 'type="date"')}${field('website', 'Website')}</div>
     <label>Site notes<textarea id="f_notes" rows="3" placeholder="Parking, who to check in with, loading dock…">${esc(f.notes)}</textarea></label>
-    <button class="btn pri" style="width:100%;margin-top:8px">${edit ? 'Save' : 'Create and start tallying'}</button></form>`;
+    ${edit ? '' : presetSelect()}<button class="btn pri" style="width:100%;margin-top:8px">${edit ? 'Save' : 'Create and start tallying'}</button></form>`;
     $('#sf').onsubmit = e => {
       e.preventDefault(); grab(); if (!f.name) return $('#f_name').focus();
       const keys = ['name', 'addr', 'city', 'county', 'state', 'zip', 'place', 'ticket', 'contact', 'phone', 'date', 'website', 'notes', 'lat', 'lon'];
       const data = {}; for (const k of keys) data[k] = f[k] || '';
       if (edit) mut(s, () => Object.assign(s, data));
-      else { const id = uid(); sites[id] = fix({ id, ...data, done: false, created: Date.now(), updated: Date.now() }); persist('site:' + id); cur = id; view = 'site'; }
+      else { const id = uid(); sites[id] = fix({ id, ...data, done: false, created: Date.now(), updated: Date.now() }); persist('site:' + id); cur = id; view = 'site'; if (presetPick) { const pp = allPresets().find(x => x.id === presetPick); if (pp) toast(applyPreset(sites[id], pp, true, true)); } }
       closeSheet();
     };
   });
@@ -376,6 +379,8 @@ function siteMenu() {
     <button data-s="edit">Edit site details</button>
     ${s.addr || s.lat ? `<a href="${esc(maps)}">Directions in Maps</a>` : ''}
     ${s.phone ? `<a href="tel:${esc(s.phone.replace(/[^\d+]/g, ''))}">Call ${esc(s.phone)}</a>` : ''}
+    <button data-s="preset">Apply a preset (adds items and targets)</button>
+    <button data-s="savepreset">Save this site as a preset</button>
     <button data-s="dup">Duplicate as a new site (same extras and targets, counts at zero)</button>
     <button data-s="done">${s.done ? 'Reopen this site' : 'Mark this site done'}</button>
     <button data-s="text">Share tally as text</button>
@@ -386,6 +391,8 @@ function siteMenu() {
     const b = e.target.closest('[data-s]'); if (!b) return;
     switch (b.dataset.s) {
       case 'edit': return siteForm(true);
+      case 'preset': return applyPresetSheet();
+      case 'savepreset': return presetEditor(true);
       case 'dup': { const id = uid(), n = fix(clone(s)); Object.assign(n, { id, name: s.name + ' (copy)', counts: {}, units: {}, inotes: {}, done: false, date: today(), created: Date.now(), updated: Date.now() }); sites[id] = n; persist('site:' + id); cur = id; closeSheet(); return toast('Duplicated. You are now in the copy.'); }
       case 'done': mut(s, () => s.done = !s.done, s.done ? 'Reopened' : 'Marked done'); return closeSheet();
       case 'text': return Share.share({ title: s.name, text: textOf(s) }).catch(() => { });
@@ -414,6 +421,115 @@ function addItemForm(extra) {
     setTimeout(() => $('#a_n').focus(), 50);
   });
 }
+
+
+/* ---------- presets ---------- */
+const PRESETS = [
+  { id: 'p-nurse', name: 'Nurse station', items: [['Desktop computers', 'Computers'], ['Monitors', 'Displays'], ['Keyboards', 'Peripherals'], ['Mice', 'Peripherals'], ['Printers', 'Printing'], ['Label printers', 'Printing'], ['Wristband printers', 'Printing'], ['Barcode scanners', 'Peripherals'], ['Badge readers', 'Peripherals'], ['Desk phones', 'Phones']] },
+  { id: 'p-clin', name: 'Clinical workstation / exam room', items: [['Desktop computers', 'Computers'], ['Thin clients', 'Computers'], ['Monitors', 'Displays'], ['Wall mounts', 'Mounting'], ['Monitor arms', 'Mounting'], ['Keyboards', 'Peripherals'], ['Mice', 'Peripherals'], ['Barcode scanners', 'Peripherals'], ['Badge readers', 'Peripherals'], ['Signature pads', 'Peripherals']] },
+  { id: 'p-bca', name: 'BCA downtime kit', items: [['BCA computers', 'BCA (downtime)'], ['BCA keyboards', 'BCA (downtime)'], ['BCA mice', 'BCA (downtime)'], ['BCA monitors', 'BCA (downtime)'], ['BCA printers', 'BCA (downtime)'], ['UPS / battery backups', 'Power']] },
+  { id: 'p-print', name: 'Printing', items: [['Printers', 'Printing'], ['Floor model printers', 'Printing'], ['Tabletop printers', 'Printing'], ['Label printers', 'Printing'], ['Wristband printers', 'Printing'], ['Specimen label printers', 'Printing'], ['Prescription printers', 'Printing'], ['Toner / supplies', 'Printing']] },
+  { id: 'p-wow', name: 'Carts / WOWs', items: [['Carts / WOWs', 'Mounting'], ['Laptops', 'Computers'], ['Cart batteries', 'Power'], ['Barcode scanners', 'Peripherals'], ['Keyboards', 'Peripherals'], ['Mice', 'Peripherals']] },
+  { id: 'p-net', name: 'Network closet', items: [['Network switches', 'Network'], ['Access points', 'Network'], ['Patch panels', 'Network'], ['Routers / firewalls', 'Network'], ['UPS / battery backups', 'Power'], ['Network cables', 'Cables']] },
+  { id: 'p-av', name: 'Conference room / AV', items: [['TVs', 'Displays'], ['Projectors', 'Displays'], ['Wall mounts', 'Mounting'], ['Conference cameras', 'AV'], ['Speakerphones', 'AV'], ['Mini PCs', 'Computers'], ['HDMI cables / adapters', 'Cables']] },
+  { id: 'p-phone', name: 'Phones & mobile devices', items: [['Desk phones', 'Phones'], ['Cordless phones', 'Phones'], ['Mobile devices (Zebra, iPhone)', 'Phones'], ['Vocera badges', 'Phones'], ['Charging stations', 'Power']] },
+  { id: 'p-acc', name: 'Cables & accessories', items: [['Power cords', 'Cables'], ['Network cables', 'Cables'], ['DisplayPort cables', 'Cables'], ['HDMI cables / adapters', 'Cables'], ['USB hubs', 'Peripherals'], ['Docking stations', 'Peripherals'], ['Headsets', 'Peripherals'], ['Webcams', 'Peripherals'], ['Privacy screens', 'Displays'], ['Surge protectors', 'Power']] },
+];
+const allPresets = () => [
+  ...(master.presets || []).map(p => ({ ...p, mine: true })),
+  ...PRESETS.map(p => ({ ...p, items: p.items.map(([name, group]) => ({ name, group })) })),
+];
+const findMaster = n => master.items.find(i => i.name.toLowerCase() === String(n).toLowerCase());
+let presetPick = '';
+const presetSelect = () => `<label>Start from a preset (optional)<select id="f_preset"><option value="">None</option>${allPresets().map(p => `<option value="${esc(p.id)}"${presetPick === p.id ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>`;
+
+function applyPreset(s, p, toMaster, setT) {
+  fix(s); let added = 0, targets = 0, mAdded = false;
+  mut(s, () => {
+    for (const i of p.items) {
+      let m = findMaster(i.name) || s.extra.find(x => x.name.toLowerCase() === i.name.toLowerCase());
+      if (!m) {
+        m = { id: uid(), name: i.name };
+        if (toMaster) { m.group = i.group || 'Other'; master.items.push(m); mAdded = true; } else s.extra.push(m);
+        added++;
+      }
+      if (setT && i.target) { s.targets[m.id] = i.target; targets++; }
+    }
+  });
+  if (mAdded) persist('master');
+  return `Applied “${p.name}”` + (added ? ` · ${added} item${added === 1 ? '' : 's'} added` : '') + (targets ? ` · ${targets} target${targets === 1 ? '' : 's'} set` : '');
+}
+
+function presetsSheet() {
+  let open = null, sel = {};
+  openSheet(() => {
+    const ps = allPresets();
+    panel.innerHTML = head('Presets') + `<p class="hint" style="margin-top:0">Tap a preset to see its items, untick anything you don't want, then add them to your master list. Items already on your list are skipped.</p>
+    <div class="menu">${ps.map(p => {
+      const have = p.items.filter(i => findMaster(i.name)).length;
+      return `<button data-s="open" data-p="${esc(p.id)}">${esc(p.name)}${p.mine ? '<span class="chip">Mine</span>' : ''}<small class="pmeta">${p.items.length} items${have ? ' · ' + have + ' already on your list' : ''}</small></button>` +
+        (open === p.id ? `<div class="pitems">${p.items.map((i, k) => { const h = !!findMaster(i.name); return `<label class="ck"><input type="checkbox" data-k="${k}"${h ? ' disabled checked' : sel[k] === false ? '' : ' checked'}> <span>${esc(i.name)} <small>${esc(i.group || '')}${i.target ? ' · target ' + i.target : ''}${h ? ' · already on list' : ''}</small></span></label>`; }).join('')}
+        <div class="bar"><button class="btn pri" data-s="add">Add to master list</button>${p.mine ? '<button class="btn" data-s="del" style="color:var(--ac)">Delete preset</button>' : ''}</div></div>` : '');
+    }).join('')}</div>
+    <div class="bar"><button class="btn" data-s="new">+ Make my own preset</button></div>`;
+  });
+  panel.onclick = e => {
+    const b = e.target.closest('[data-s]'); if (!b) return;
+    const p = allPresets().find(x => x.id === open);
+    switch (b.dataset.s) {
+      case 'open': open = open === b.dataset.p ? null : b.dataset.p; sel = {}; return redraw();
+      case 'add': {
+        let n = 0;
+        p.items.forEach((i, k) => { if (sel[k] === false || findMaster(i.name)) return; master.items.push({ id: uid(), name: i.name, group: i.group || 'Other' }); n++; });
+        if (n) persist('master'); toast(n ? `Added ${n} item${n === 1 ? '' : 's'} to the master list` : 'Nothing new to add'); return redraw();
+      }
+      case 'del': master.presets = (master.presets || []).filter(x => x.id !== open); open = null; persist('master'); toast('Preset deleted'); return redraw();
+      case 'new': return presetEditor(false);
+    }
+  };
+  panel.onchange = e => { const k = e.target.dataset.k; if (k != null) sel[k] = e.target.checked; };
+}
+
+function presetEditor(fromSite) {
+  const s = fromSite && fix(sites[cur]);
+  const cands = fromSite
+    ? itemsFor(s).filter(i => s.counts[i.id] || s.targets[i.id]).map(i => ({ name: i.name, group: i.x ? 'Other' : i.group, target: s.targets[i.id] || s.counts[i.id] || '' }))
+    : master.items.map(i => ({ name: i.name, group: i.group, target: '' }));
+  const on = cands.map(() => !!fromSite), tg = cands.map(c => c.target);
+  openSheet(() => {
+    panel.innerHTML = head(fromSite ? 'Save site as a preset' : 'Make a preset') + `<p class="hint" style="margin-top:0">${fromSite ? 'Saves the items counted at this site. Counts become target numbers, so the next site set up from this preset shows how many to expect.' : 'Tick the items this preset should include. Targets are optional: they show “3 of 5” style progress when you apply the preset to a site.'}</p>
+    <label>Preset name<input id="pn" placeholder="e.g. Typical ICU room" value="${esc(fromSite ? s.name : '')}"></label>
+    ${cands.length ? `<div class="pitems" style="background:none;padding:0">${cands.map((c, k) => `<div class="prow"><label class="ck"><input type="checkbox" data-k="${k}"${on[k] ? ' checked' : ''}> <span>${esc(c.name)} <small>${esc(c.group || '')}</small></span></label><input type="number" inputmode="numeric" min="0" data-t="${k}" value="${esc(tg[k])}" placeholder="Target" aria-label="Target for ${esc(c.name)}"></div>`).join('')}</div>` : '<p class="empty">Nothing counted at this site yet.</p>'}
+    <button class="btn pri" data-s="save" style="width:100%;margin-top:12px">Save preset</button>`;
+  });
+  panel.onchange = e => { const t = e.target; if (t.dataset.k != null) on[t.dataset.k] = t.checked; if (t.dataset.t != null) tg[t.dataset.t] = t.value; };
+  panel.onclick = e => {
+    if (!e.target.closest('[data-s=save]')) return;
+    const name = $('#pn').value.trim(); if (!name) { toast('Give the preset a name'); return $('#pn').focus(); }
+    const items = cands.map((c, k) => ({ name: c.name, group: c.group || 'Other', ...(parseInt(tg[k]) > 0 ? { target: parseInt(tg[k]) } : {}) })).filter((_, k) => on[k]);
+    if (!items.length) return toast('Tick at least one item');
+    master.presets = [...(master.presets || []), { id: uid(), name, items }]; persist('master');
+    closeSheet(); toast(`Saved preset “${name}”`);
+  };
+}
+
+function applyPresetSheet() {
+  const s = fix(sites[cur]); let toM = true, setT = true;
+  openSheet(() => {
+    panel.innerHTML = head('Apply a preset') + `<p class="hint" style="margin-top:0">Adds the preset's items to ${esc(s.name)} and sets their target counts. Your existing counts aren't changed.</p>
+    <label class="ck"><input type="checkbox" id="ptm"${toM ? ' checked' : ''}> Add missing items to the master list (untick to add them to this site only)</label>
+    <label class="ck"><input type="checkbox" id="pst"${setT ? ' checked' : ''}> Set target counts from the preset</label>
+    <div class="menu" style="margin-top:8px">${allPresets().map(p => `<button data-s="ap" data-p="${esc(p.id)}">${esc(p.name)}${p.mine ? '<span class="chip">Mine</span>' : ''}<small class="pmeta">${p.items.length} items${p.items.some(i => i.target) ? ' · has targets' : ''}</small></button>`).join('')}</div>`;
+  });
+  panel.onchange = e => { if (e.target.id === 'ptm') toM = e.target.checked; if (e.target.id === 'pst') setT = e.target.checked; };
+  panel.onclick = e => {
+    const b = e.target.closest('[data-s=ap]'); if (!b) return;
+    const p = allPresets().find(x => x.id === b.dataset.p); if (!p) return;
+    const msg = applyPreset(s, p, toM, setT); closeSheet(); toast(msg, true);
+  };
+}
+
+panel.addEventListener('change', e => { if (e.target.id === 'f_preset') presetPick = e.target.value; });
 
 function pasteSheet() {
   const s = fix(sites[cur]); let rows = null, txt = '', room = '', plus = true;
