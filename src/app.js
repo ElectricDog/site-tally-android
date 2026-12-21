@@ -91,7 +91,7 @@ async function startSync() {
   listeners.push(await FirebaseFirestore.addDocumentSnapshotListener({ reference: base() + '/app/master' }, (ev, err) => {
     if (err || !ev) { setMode('error'); return; }
     const s = ev.snapshot, fc = s.metadata && s.metadata.fromCache;
-    if (s.data && !dirty.master && !busy.master) { master = { items: s.data.items || [], ...(s.data.rules ? { rules: s.data.rules } : {}), ...(s.data.presets ? { presets: s.data.presets } : {}) }; saveLocal(); render(); }
+    if (s.data && !dirty.master && !busy.master) { master = { items: s.data.items || [], ...(s.data.rules ? { rules: s.data.rules } : {}), ...(s.data.presets ? { presets: s.data.presets } : {}), ...(s.data.mig ? { mig: s.data.mig } : {}) }; if (migrateMaster()) persist('master'); saveLocal(); render(); }
     if (!s.data && !fc && !gotM) dirty.master = true; // first time: upload this phone's list
     if (!fc || s.data) { gotM = true; done(); }
   }));
@@ -428,7 +428,7 @@ function addItemForm(extra) {
 
 /* ---------- presets ---------- */
 const PRESETS = [
-  { id: 'p-std', name: 'My standard order items', items: [['Monitors', 'Displays'], ['Desktop computers', 'Computers'], ['VESA mounts', 'Mounting'], ['Badge readers', 'Peripherals'], ['Docking stations', 'Peripherals'], ['USB hubs', 'Peripherals'], ['Headsets', 'Peripherals'], ['Webcams', 'Peripherals'], ['Dictation microphones', 'Peripherals'], ['Signature pads', 'Peripherals'], ['Barcode scanners', 'Peripherals'], ['Document scanners', 'Peripherals'], ['Keyboards', 'Peripherals'], ['Label printers', 'Printing'], ['Label rolls', 'Printing'], ['Printers', 'Printing'], ['Scanner holders', 'Mounting'], ['Tech box cradles', 'Mounting'], ['Wall arms', 'Mounting'], ['Wall tracks', 'Mounting'], ['Arm work surfaces', 'Mounting'], ['Payment terminal stands', 'Mounting'], ['UPS / battery backups', 'Power'], ['Surge protectors', 'Power'], ['HDMI cables', 'Cables'], ['DisplayPort to HDMI adapters', 'Cables'], ['Power cables', 'Cables'], ['Power extension cords', 'Cables'], ['USB extension cables', 'Cables'], ['USB A-B cables', 'Cables'], ['Cat 6 patch cables', 'Cables'], ['Cable ties / velcro', 'Cables']] },
+  { id: 'p-std', name: 'My standard order items', items: [['Monitors', 'Displays'], ['Desktop computers', 'Computers'], ['VESA mounts', 'Mounting'], ['Badge readers', 'Peripherals'], ['Docking stations', 'Peripherals'], ['USB hubs', 'Peripherals'], ['Headsets', 'Peripherals'], ['Webcams', 'Peripherals'], ['Dictation microphones', 'Peripherals'], ['Signature pads', 'Peripherals'], ['Barcode scanners', 'Peripherals'], ['Document scanners', 'Peripherals'], ['Keyboards', 'Peripherals'], ['Label printers', 'Printing'], ['Label rolls', 'Printing'], ['Printers', 'Printing'], ['Scanner holders', 'Mounting'], ['Tech box cradles', 'Mounting'], ['Wall arms', 'Mounting'], ['Wall tracks', 'Mounting'], ['Arm work surfaces', 'Mounting'], ['Credit card readers', 'Payments'], ['Card reader stands', 'Payments'], ['UPS / battery backups', 'Power'], ['Surge protectors', 'Power'], ['HDMI cables', 'Cables'], ['DisplayPort to HDMI adapters', 'Cables'], ['Power cables', 'Cables'], ['Power extension cords', 'Cables'], ['USB extension cables', 'Cables'], ['USB A-B cables', 'Cables'], ['Cat 6 patch cables', 'Cables'], ['Cable ties / velcro', 'Cables']] },
   { id: 'p-nurse', name: 'Nurse station', items: [['Desktop computers', 'Computers'], ['Monitors', 'Displays'], ['Keyboards', 'Peripherals'], ['Mice', 'Peripherals'], ['Printers', 'Printing'], ['Label printers', 'Printing'], ['Wristband printers', 'Printing'], ['Barcode scanners', 'Peripherals'], ['Badge readers', 'Peripherals'], ['Desk phones', 'Phones']] },
   { id: 'p-clin', name: 'Clinical workstation / exam room', items: [['Desktop computers', 'Computers'], ['Thin clients', 'Computers'], ['Monitors', 'Displays'], ['Wall mounts', 'Mounting'], ['Monitor arms', 'Mounting'], ['Keyboards', 'Peripherals'], ['Mice', 'Peripherals'], ['Barcode scanners', 'Peripherals'], ['Badge readers', 'Peripherals'], ['Signature pads', 'Peripherals']] },
   { id: 'p-bca', name: 'BCA downtime kit', items: [['BCA computers', 'BCA (downtime)'], ['BCA keyboards', 'BCA (downtime)'], ['BCA mice', 'BCA (downtime)'], ['BCA monitors', 'BCA (downtime)'], ['BCA printers', 'BCA (downtime)'], ['UPS / battery backups', 'Power']] },
@@ -604,7 +604,7 @@ function itemSheet(id) {
   if (!it()) return;
   openSheet(() => {
     const i = it(); if (!i) return closeSheet();
-    const pc = isComputer(i);
+    const pc = isComputer(i), cr = isCardReader(i);
     const c = s.counts[id] || 0, t = s.targets[id] ?? '', u = s.units[id] || [], ed = editing && u.find(x => x.id === editing) || {};
     panel.innerHTML = head(i.name) + `<div class="big"><button data-s="dec" aria-label="Remove one">−</button><output>${c}</output><button data-s="inc" class="pl" aria-label="Add one">+</button></div>
     <div class="two"><label>Exact count<input id="i_c" type="number" inputmode="numeric" min="0" value="${c}"></label><label>Target / expected<input id="i_t" type="number" inputmode="numeric" min="0" value="${esc(t)}" placeholder="Optional"></label></div>
@@ -616,16 +616,17 @@ function itemSheet(id) {
     ${pc ? `<label>Computer name / asset tag<input id="u_host" value="${esc(ed.host)}" autocomplete="off" autocapitalize="characters" placeholder="e.g. E263311301"></label><label>Asset tag, if different<input id="u_tag" value="${esc(ed.tag && ed.tag !== ed.host ? ed.tag : '')}" autocomplete="off" autocapitalize="characters"></label>`
         : `<label>Asset tag<input id="u_tag" value="${esc(ed.tag)}" autocomplete="off"></label><label>Computer / device name<input id="u_host" value="${esc(ed.host)}" autocomplete="off" autocapitalize="characters"></label>`}
     <label>Room / location<input id="u_room" value="${esc(ed.room)}"></label><label>Port / connected to<input id="u_port" value="${esc(ed.port)}" placeholder="e.g. 3A-12, switch port, dock"></label>
-    <label>Serial number<input id="u_sn" value="${esc(ed.sn)}" autocomplete="off"></label><label>Type<input id="u_kind" value="${esc(ed.kind)}" list="kinds" placeholder="e.g. Clinical"></label></div>
+    <label>Serial number<input id="u_sn" value="${esc(ed.sn)}" autocomplete="off" autocapitalize="characters"></label><label>MAC address<input id="u_mac" value="${esc(ed.mac)}" autocomplete="off" autocapitalize="characters" placeholder="e.g. 00:1A:2B:3C:4D:5E"></label>
+    ${cr ? `<label>Terminal ID (TID)<input id="u_tid" value="${esc(ed.tid)}" autocomplete="off" autocapitalize="characters"></label>` : ''}<label>Type<input id="u_kind" value="${esc(ed.kind)}" list="kinds" placeholder="e.g. Clinical"></label></div>
     <label>Unit note<input id="u_note" value="${esc(ed.note)}" placeholder="Condition, model, who uses it…"></label>
     <datalist id="kinds">${[...new Set(rules().map(r => r.type).filter(Boolean))].map(k => `<option value="${esc(k)}">`).join('')}</datalist>
     ${editing ? '' : '<label class="ck"><input type="checkbox" id="u_plus" checked> Also add 1 to the tally</label>'}
     <div class="bar"><button class="btn pri">${editing ? 'Save unit' : 'Log unit'}</button>${editing ? '<button type="button" class="btn" data-s="ucancel">Cancel</button>' : ''}</div></form>
-    <ul class="units">${u.slice().reverse().map(x => `<li data-u="${esc(x.id)}"><div><b>${esc(x.host || x.tag || x.sn || 'Unit')}</b><span>${[x.kind, x.tag && x.tag !== x.host && 'Tag ' + x.tag, x.sn && 'SN ' + x.sn, x.room, x.port && 'Port ' + x.port, x.note].filter(Boolean).map(esc).join(' · ') || 'No details'}</span></div><button data-s="uedit">Edit</button><button data-s="udel" aria-label="Delete unit">✕</button></li>`).join('')}</ul>
+    <ul class="units">${u.slice().reverse().map(x => `<li data-u="${esc(x.id)}"><div><b>${esc(x.host || x.tag || x.sn || 'Unit')}</b><span>${[x.kind, x.tag && x.tag !== x.host && 'Tag ' + x.tag, x.sn && 'SN ' + x.sn, x.mac && 'MAC ' + x.mac, x.tid && 'TID ' + x.tid, x.room, x.port && 'Port ' + x.port, x.note].filter(Boolean).map(esc).join(' · ') || 'No details'}</span></div><button data-s="uedit">Edit</button><button data-s="udel" aria-label="Delete unit">✕</button></li>`).join('')}</ul>
     ${i.x ? `<h3>Extra item</h3><label>Name<input id="x_n" value="${esc(i.name)}"></label><div class="bar"><button class="btn" data-s="promote">Move to master list</button><button class="btn" data-s="xdel" style="color:var(--ac)">Remove from this site</button></div>` : ''}`;
     $('#uf').onsubmit = e => {
       e.preventDefault(); const v = k => $('#u_' + k).value.trim();
-      const rec = { tag: v('tag'), sn: v('sn'), host: v('host'), room: v('room'), port: v('port'), note: v('note'), kind: v('kind') };
+      const rec = { tag: v('tag'), sn: v('sn'), host: v('host'), room: v('room'), port: v('port'), note: v('note'), kind: v('kind'), mac: v('mac').toUpperCase(), ...(cr ? { tid: v('tid') } : {}) };
       if (pc) { rec.host = rec.host.toUpperCase(); rec.tag = (rec.tag || rec.host).toUpperCase(); if (!rec.host) rec.host = rec.tag; if (!rec.kind && rec.host) rec.kind = classify(rec.host).type; }
       if (!Object.values(rec).some(Boolean)) return $('#u_' + (pc ? 'host' : 'tag')).focus();
       if (editing) { mut(s, () => Object.assign(s.units[id].find(x => x.id === editing), rec)); editing = null; redraw(); }
@@ -655,6 +656,23 @@ function itemSheet(id) {
 }
 
 /* ---------- purchase order import ---------- */
+
+/* one-time list updates */
+function migrateMaster() {
+  const mig = master.mig || []; if (mig.includes('cc1')) return false;
+  const items = master.items;
+  let st = items.find(i => /^payment terminal stands$/i.test(i.name)) || items.find(i => /^card reader stands$/i.test(i.name));
+  if (st) items.splice(items.indexOf(st), 1); else st = { id: uid(), name: 'Card reader stands' };
+  st.name = 'Card reader stands'; st.group = 'Payments';
+  let rd = items.find(i => /credit card reader/i.test(i.name));
+  if (rd) items.splice(items.indexOf(rd), 1); else rd = { id: uid(), name: 'Credit card readers' };
+  rd.group = 'Payments';
+  let at = -1; items.forEach((i, k) => { if (i.group === 'Peripherals') at = k; });
+  items.splice(at < 0 ? items.length : at + 1, 0, rd, st);
+  master.mig = [...mig, 'cc1'];
+  return true;
+}
+const isCardReader = i => i && /credit card reader|card terminal|payment terminals?$/i.test(i.name);
 const DESC_MAP = [
   [/USB EXTENSION/, 'USB extension cables', 'Cables'],
   [/SCANNER HOLDER|FORKED SCANNER/, 'Scanner holders', 'Mounting'],
@@ -662,7 +680,8 @@ const DESC_MAP = [
   [/WORK SURFACE/, 'Arm work surfaces', 'Mounting'],
   [/WALL TRACK/, 'Wall tracks', 'Mounting'],
   [/WALL ARM/, 'Wall arms', 'Mounting'],
-  [/PAYMENT TERMINAL|CC READER STAND|M-CASE/, 'Payment terminal stands', 'Mounting'],
+  [/PAYMENT TERMINAL STAND|CC READER STAND|M-CASE|C-STAND|SPACEPOLE/, 'Card reader stands', 'Payments'],
+  [/INGENICO|LINK ?2500|CREDIT CARD|CARD TERMINAL|PAYMENT TERMINAL|VERIFONE|\bLANE ?\d{4}\b|\bMOVE ?\d{4}\b/, 'Credit card readers', 'Payments'],
   [/MONITOR ARM|DUAL ARM|ARM MOUNT/, 'Monitor arms', 'Mounting'],
   [/WALL MOUNT/, 'Wall mounts', 'Mounting'],
   [/VESA|MOUNT|BRACKET/, 'VESA mounts', 'Mounting'],
@@ -841,15 +860,15 @@ async function exportXLSX(ids) {
     add(rows, 'Summary', [28, 16, ...list.map(() => 14), 10]);
     add([['Site', 'Department / area', 'Address', 'City', 'County', 'State', 'ZIP', 'Phone', 'Contact', 'Ticket', 'Date', 'Status', 'Total', 'Notes'], ...list.map(s => [s.name, s.place || '', s.addr || '', s.city || '', s.county || '', s.state || '', s.zip || '', s.phone || '', s.contact || '', s.ticket || '', s.date || '', s.done ? 'Done' : 'Open', totalOf(s), s.notes || ''])], 'Sites', [26, 16, 24, 14, 14, 12, 8, 14, 16, 12, 11, 8, 7, 30]);
   }
-  const allU = [['Site', 'Item', 'Type', 'Computer name', 'Asset tag', 'Serial', 'Room / location', 'Port / connected to', 'Note', 'Logged']];
+  const allU = [['Site', 'Item', 'Type', 'Computer name', 'Asset tag', 'Serial', 'Room / location', 'Port / connected to', 'MAC address', 'Terminal ID', 'Note', 'Logged']];
   for (const s of list) {
     const rows = [['Site', s.name], ['Department / area', s.place || ''], ['Address', s.addr || ''], ['City', s.city || ''], ['County', s.county || ''], ['State', s.state || ''], ['ZIP', s.zip || ''], ['Phone', s.phone || ''], ['Ticket / project', s.ticket || ''], ['Contact', s.contact || ''], ['Date', s.date || ''], ['Status', s.done ? 'Done' : 'Open'], ['Notes', s.notes || ''], [], ['Item', 'Group', 'Count', 'Target', 'Remaining', 'Notes']];
     for (const i of itemsFor(s)) { const c = s.counts[i.id] || 0, t = s.targets[i.id] || '', n = s.inotes[i.id] || ''; if (c || t || n) rows.push([i.name, i.group || '', c, t, t ? Math.max(0, t - c) : '', n]); }
     rows.push(['Total', '', totalOf(s)]);
     const bt = []; for (const i of itemsFor(s)) for (const [k, n] of Object.entries(kindCounts(s.units[i.id]))) bt.push([i.name, k, n]);
     if (bt.length) rows.push([], ['Logged by type'], ['Item', 'Type', 'Count'], ...bt);
-    const us = []; for (const i of itemsFor(s)) for (const u of s.units[i.id] || []) { us.push([i.name, u.kind || '', u.host || '', u.tag || '', u.sn || '', u.room || '', u.port || '', u.note || '', when(u.t)]); allU.push([s.name, ...us[us.length - 1]]); }
-    if (us.length) rows.push([], ['Logged units'], ['Item', 'Type', 'Computer name', 'Asset tag', 'Serial', 'Room / location', 'Port / connected to', 'Note', 'Logged'], ...us);
+    const us = []; for (const i of itemsFor(s)) for (const u of s.units[i.id] || []) { us.push([i.name, u.kind || '', u.host || '', u.tag || '', u.sn || '', u.room || '', u.port || '', u.mac || '', u.tid || '', u.note || '', when(u.t)]); allU.push([s.name, ...us[us.length - 1]]); }
+    if (us.length) rows.push([], ['Logged units'], ['Item', 'Type', 'Computer name', 'Asset tag', 'Serial', 'Room / location', 'Port / connected to', 'MAC address', 'Terminal ID', 'Note', 'Logged'], ...us);
     add(rows, s.name, [26, 18, 16, 16, 18, 30, 20]);
   }
   if (list.length > 1 && allU.length > 1) add(allU, 'All logged units', [22, 22, 12, 18, 16, 16, 18, 30, 20]);
@@ -873,6 +892,6 @@ App.addListener('backButton', () => {
   loadLocal();
   try { const r = await FirebaseAuthentication.getCurrentUser(); user = r.user; } catch (e) { user = null; }
   if (user) { view = 'home'; render(true); startSync(); }
-  else if (localOnly) { view = 'home'; mode = 'local'; render(true); }
+  else if (localOnly) { if (migrateMaster()) persist('master'); view = 'home'; mode = 'local'; render(true); }
   else { view = 'login'; render(true); }
 })();
