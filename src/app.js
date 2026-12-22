@@ -151,7 +151,7 @@ function readExcel(buf) {
   const str = v => v == null ? '' : String(v).trim(), items = new Map();
   const itemId = (name, group) => { const k = name.toLowerCase(); if (!items.has(k)) { const m = findMaster(name), it = { id: m ? m.id : uid() + items.size, name, group: group || 'Other' }; items.set(k, it); if (!m) out.master.items.push(it); } return items.get(k).id; };
   const META = { 'department / area': 'place', address: 'addr', city: 'city', county: 'county', state: 'state', zip: 'zip', phone: 'phone', 'ticket / project': 'ticket', contact: 'contact', date: 'date', notes: 'notes' };
-  const COL = { 'asset tag': 'tag', serial: 'sn', 'computer name': 'host', 'room / location': 'room', 'port / connected to': 'port', 'mac address': 'mac', 'terminal id': 'tid', note: 'note', type: 'kind' };
+  const COL = { 'asset tag': 'tag', serial: 'sn', 'computer name': 'host', 'printer name': 'host', 'device name': 'host', 'ip address': 'ip', 'room / location': 'room', 'port / connected to': 'port', 'mac address': 'mac', 'terminal id': 'tid', note: 'note', type: 'kind' };
   for (const sn of wb.SheetNames) {
     const rows = XLSX.utils.sheet_to_json(wb.Sheets[sn], { header: 1, raw: true, defval: '' }).map(r => r.map(str));
     if (!rows.length || rows[0][0] !== 'Site' || !rows[0][1] || (rows[1] || [])[0] !== 'Department / area') continue;
@@ -781,7 +781,7 @@ function itemSheet(id) {
   if (!it()) return;
   openSheet(() => {
     const i = it(); if (!i) return closeSheet();
-    const pc = isComputer(i), cr = isCardReader(i);
+    const pc = isComputer(i), cr = isCardReader(i), pr = !pc && isPrinter(i);
     const c = s.counts[id] || 0, t = s.targets[id] ?? '', u = s.units[id] || [], ed = editing && u.find(x => x.id === editing) || {};
     panel.innerHTML = head(i.name) + `<div class="big"><button data-s="dec" aria-label="Remove one">−</button><output>${c}</output><button data-s="inc" class="pl" aria-label="Add one">+</button></div>
     <div class="two"><label>Exact count<input id="i_c" type="number" inputmode="numeric" min="0" value="${c}"></label><label>Target / expected<input id="i_t" type="number" inputmode="numeric" min="0" value="${esc(t)}" placeholder="Optional"></label></div>
@@ -791,6 +791,7 @@ function itemSheet(id) {
     <h3>${editing ? 'Edit unit' : pc ? 'Or log one computer' : 'Log a unit'}</h3>
     <form id="uf"><div class="two">
     ${pc ? `<label>Computer name / asset tag<input id="u_host" value="${esc(ed.host)}" autocomplete="off" autocapitalize="characters" placeholder="e.g. E263311301"></label><label>Asset tag, if different<input id="u_tag" value="${esc(ed.tag && ed.tag !== ed.host ? ed.tag : '')}" autocomplete="off" autocapitalize="characters"></label>`
+        : pr ? `<label>Printer name<input id="u_host" value="${esc(ed.host)}" autocomplete="off" autocapitalize="characters" placeholder="e.g. print queue name"></label><label>IP address<input id="u_ip" value="${esc(ed.ip)}" autocomplete="off" inputmode="decimal" placeholder="e.g. 10.20.30.40"></label><label>Asset tag<input id="u_tag" value="${esc(ed.tag)}" autocomplete="off"></label>`
         : `<label>Asset tag<input id="u_tag" value="${esc(ed.tag)}" autocomplete="off"></label><label>Computer / device name<input id="u_host" value="${esc(ed.host)}" autocomplete="off" autocapitalize="characters"></label>`}
     <label>Room / location<input id="u_room" value="${esc(ed.room)}"></label><label>Port / connected to<input id="u_port" value="${esc(ed.port)}" placeholder="e.g. 3A-12, switch port, dock"></label>
     <label>Serial number<input id="u_sn" value="${esc(ed.sn)}" autocomplete="off" autocapitalize="characters"></label><label>MAC address<input id="u_mac" value="${esc(ed.mac)}" autocomplete="off" autocapitalize="characters" placeholder="e.g. 00:1A:2B:3C:4D:5E"></label>
@@ -799,15 +800,15 @@ function itemSheet(id) {
     <datalist id="kinds">${[...new Set(rules().map(r => r.type).filter(Boolean))].map(k => `<option value="${esc(k)}">`).join('')}</datalist>
     ${editing ? '' : '<label class="ck"><input type="checkbox" id="u_plus" checked> Also add 1 to the tally</label>'}
     <div class="bar"><button class="btn pri">${editing ? 'Save unit' : 'Log unit'}</button>${editing ? '<button type="button" class="btn" data-s="ucancel">Cancel</button>' : ''}</div></form>
-    <ul class="units">${u.slice().reverse().map(x => `<li data-u="${esc(x.id)}"><div><b>${esc(x.host || x.tag || x.sn || 'Unit')}</b><span>${[x.kind, x.tag && x.tag !== x.host && 'Tag ' + x.tag, x.sn && 'SN ' + x.sn, x.mac && 'MAC ' + x.mac, x.tid && 'TID ' + x.tid, x.room, x.port && 'Port ' + x.port, x.note].filter(Boolean).map(esc).join(' · ') || 'No details'}</span></div><button data-s="uedit">Edit</button><button data-s="udel" aria-label="Delete unit">✕</button></li>`).join('')}</ul>
+    <ul class="units">${u.slice().reverse().map(x => `<li data-u="${esc(x.id)}"><div><b>${esc(x.host || x.tag || x.sn || 'Unit')}</b><span>${[x.kind, x.tag && x.tag !== x.host && 'Tag ' + x.tag, x.sn && 'SN ' + x.sn, x.ip && 'IP ' + x.ip, x.mac && 'MAC ' + x.mac, x.tid && 'TID ' + x.tid, x.room, x.port && 'Port ' + x.port, x.note].filter(Boolean).map(esc).join(' · ') || 'No details'}</span></div><button data-s="uedit">Edit</button><button data-s="udel" aria-label="Delete unit">✕</button></li>`).join('')}</ul>
     ${i.x ? `<h3>Extra item</h3><label>Name<input id="x_n" value="${esc(i.name)}"></label><div class="bar"><button class="btn" data-s="promote">Move to master list</button><button class="btn" data-s="xdel" style="color:var(--ac)">Remove from this site</button></div>` : ''}`;
     $('#uf').onsubmit = e => {
       e.preventDefault(); const v = k => $('#u_' + k).value.trim();
-      const rec = { tag: v('tag'), sn: v('sn'), host: v('host'), room: v('room'), port: v('port'), note: v('note'), kind: v('kind'), mac: v('mac').toUpperCase(), ...(cr ? { tid: v('tid') } : {}) };
+      const rec = { tag: v('tag'), sn: v('sn'), host: v('host'), room: v('room'), port: v('port'), note: v('note'), kind: v('kind'), mac: v('mac').toUpperCase(), ...(cr ? { tid: v('tid') } : {}), ...(pr ? { ip: v('ip').replace(/\s+/g, '') } : {}) };
       if (pc) { rec.host = rec.host.toUpperCase(); rec.tag = (rec.tag || rec.host).toUpperCase(); if (!rec.host) rec.host = rec.tag; if (!rec.kind && rec.host) rec.kind = classify(rec.host).type; }
-      if (!Object.values(rec).some(Boolean)) return $('#u_' + (pc ? 'host' : 'tag')).focus();
+      if (!Object.values(rec).some(Boolean)) return $('#u_' + (pc || pr ? 'host' : 'tag')).focus();
       if (editing) { mut(s, () => Object.assign(s.units[id].find(x => x.id === editing), rec)); editing = null; redraw(); }
-      else { const plus = $('#u_plus').checked; mut(s, () => { (s.units[id] = s.units[id] || []).push({ id: uid(), ...rec, t: Date.now() }); if (plus) s.counts[id] = (s.counts[id] || 0) + 1; }, 'Unit logged' + (plus ? ', tally +1' : '')); redraw(); $('#u_' + (pc ? 'host' : 'tag')).focus(); }
+      else { const plus = $('#u_plus').checked; mut(s, () => { (s.units[id] = s.units[id] || []).push({ id: uid(), ...rec, t: Date.now() }); if (plus) s.counts[id] = (s.counts[id] || 0) + 1; }, 'Unit logged' + (plus ? ', tally +1' : '')); redraw(); $('#u_' + (pc || pr ? 'host' : 'tag')).focus(); }
     };
   });
   panel.onclick = e => {
@@ -849,6 +850,7 @@ function migrateMaster() {
   master.mig = [...mig, 'cc1'];
   return true;
 }
+const isPrinter = i => i && /printer/i.test(i.name) && !/toner|label rolls|supplies|stand/i.test(i.name);
 const isCardReader = i => i && /credit card reader|card terminal|payment terminals?$/i.test(i.name);
 const DESC_MAP = [
   [/USB EXTENSION/, 'USB extension cables', 'Cables'],
@@ -1080,11 +1082,12 @@ function exportSheet(ids) {
   };
 }
 
-const UNIT_COLS = [['Type', 'kind'], ['Computer name', 'host'], ['Asset tag', 'tag'], ['Serial', 'sn'], ['Room / location', 'room'], ['Port / connected to', 'port'], ['MAC address', 'mac'], ['Terminal ID', 'tid'], ['Note', 'note']];
+const UNIT_COLS = [['Type', 'kind'], ['Computer name', 'host'], ['Asset tag', 'tag'], ['Serial', 'sn'], ['Room / location', 'room'], ['Port / connected to', 'port'], ['IP address', 'ip'], ['MAC address', 'mac'], ['Terminal ID', 'tid'], ['Note', 'note']];
 const SITE_COLS = [['Department / area', 'place'], ['Address', 'addr'], ['City', 'city'], ['County', 'county'], ['State', 'state'], ['ZIP', 'zip'], ['Phone', 'phone'], ['Ticket / project', 'ticket'], ['Contact', 'contact'], ['Date', 'date'], ['Notes', 'notes']];
 /* Unit rows as a table, leaving out columns nobody filled in. */
 function unitTable(list, withSite) {
-  const cols = UNIT_COLS.filter(([, k]) => list.some(x => x.u[k]));
+  const pr = list.filter(x => isPrinter({ name: x.item })).length, nameCol = !pr ? 'Computer name' : pr === list.length ? 'Printer name' : 'Device name';
+  const cols = UNIT_COLS.filter(([, k]) => list.some(x => x.u[k])).map(c => c[1] === 'host' ? [nameCol, 'host'] : c);
   return [[...(withSite ? ['Site'] : []), 'Item', ...cols.map(c => c[0]), 'Logged'], ...list.map(x => [...(withSite ? [x.site] : []), x.item, ...cols.map(([, k]) => x.u[k] || ''), when(x.u.t)])];
 }
 function buildWorkbook(ids, opt) {
