@@ -179,6 +179,28 @@ function readExcel(buf) {
     }
     out.sites['xl' + Object.keys(out.sites).length] = s;
   }
+  // Layout with one tab per category
+  const bySite = new Map(), exIds = new Map();
+  const siteOf = n => { if (!bySite.has(n)) { const s = fix({ name: n, done: false }); bySite.set(n, s); out.sites['xl' + Object.keys(out.sites).length] = s; } return bySite.get(n); };
+  const sheets = wb.SheetNames.map(n => XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: true, defval: '' }).map(r => r.map(str)));
+  for (const rows of sheets) {
+    if (!rows.length || rows[0][0] !== 'Category' || !rows[0][1]) continue;
+    const g = rows[0][1]; let part = '', cols = [];
+    const idFor = (s, n) => { if (g !== EXTRA_GROUP) return itemId(n, g); const k = s.name + '|' + n.toLowerCase(); if (!exIds.has(k)) { const x = { id: uid() + 'x' + exIds.size, name: n }; s.extra.push(x); exIds.set(k, x.id); } return exIds.get(k); };
+    for (const r of rows.slice(1)) {
+      if (!r.some(Boolean)) { part = ''; continue; }
+      if (r[0] === 'Site' && r[1] === 'Item') { cols = r.map(h => h.toLowerCase()); part = cols[2] === 'count' ? 'items' : 'units'; continue; }
+      if (!part || !r[0] || !r[1]) continue;
+      const s = siteOf(r[0]), id = idFor(s, r[1]);
+      if (part === 'items') { const c = parseInt(r[2]) || 0, t = parseInt(r[3]) || 0; if (c) s.counts[id] = c; if (t) s.targets[id] = t; if (r[5]) s.inotes[id] = r[5]; }
+      else {
+        const u = {}; let when = 0; cols.forEach((h, k) => { if (COL[h]) u[COL[h]] = r[k] || ''; else if (h === 'logged') when = Date.parse(r[k]) || 0; });
+        const list = s.units[id] = s.units[id] || []; let h = 0; for (const ch of JSON.stringify([s.name, r[1], u, list.length])) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+        list.push({ id: 'xl' + h.toString(36), ...u, t: when || Date.now() });
+      }
+    }
+  }
+  if (bySite.size) for (const rows of sheets) if (rows.length && rows[0][0] === 'Site' && rows[0][1] === 'Department / area') for (const r of rows.slice(1)) { const s = bySite.get(r[0]); if (s) rows[0].forEach((h, k) => { const f = META[h.toLowerCase()]; if (f) s[f] = r[k]; else if (h === 'Status') s.done = r[k] === 'Done'; }); }
   return Object.keys(out.sites).length ? { data: out, cut: false, excel: true } : null;
 }
 /* Reads a backup. If it was cut off part-way, keeps everything up to the last complete entry. */
@@ -354,8 +376,8 @@ app.addEventListener('click', e => {
     case 'open-site': cur = id; view = 'site'; return render(true);
     case 'go-home': view = 'home'; cur = null; return render(true);
     case 'go-master': view = 'master'; return render(true);
-    case 'export-all': return exportXLSX(Object.keys(sites));
-    case 'export-site': return exportXLSX([cur]);
+    case 'export-all': return exportSheet(Object.keys(sites));
+    case 'export-site': return exportSheet([cur]);
     case 'site-menu': return siteMenu();
     case 'toggle-zero': hideZero = !hideZero; saveLocal(); return fill();
     case 'add-extra': return addItemForm(true);
@@ -554,7 +576,7 @@ function siteMenu() {
       case 'dup': { const id = uid(), n = fix(clone(s)); Object.assign(n, { id, name: s.name + ' (copy)', counts: {}, units: {}, inotes: {}, done: false, date: today(), created: Date.now(), updated: Date.now() }); sites[id] = n; persist('site:' + id); cur = id; closeSheet(); return toast('Duplicated. You are now in the copy.'); }
       case 'done': mut(s, () => s.done = !s.done, s.done ? 'Reopened' : 'Marked done'); return closeSheet();
       case 'text': return Share.share({ title: s.name, text: textOf(s) }).catch(() => { });
-      case 'xl': closeSheet(); return exportXLSX([cur]);
+      case 'xl': closeSheet(); return exportSheet([cur]);
       case 'del': if (!confirm) { confirm = true; return redraw(); }
         undo.push({ id: s.id, data: clone(s) }); delete sites[s.id]; persist('site:' + s.id); view = 'home'; cur = null; closeSheet(); return toast('Site deleted', true);
     }
@@ -1001,33 +1023,132 @@ async function orderFromImage(file) {
 /* ---------- Excel export (shared via Android share sheet) ---------- */
 const safe = s => String(s || '').replace(/[^\p{L}\p{N} ._-]/gu, '').replace(/\s+/g, ' ').trim();
 const when = t => t ? new Date(t).toLocaleString() : '';
-async function exportXLSX(ids) {
-  ids = ids.filter(i => sites[i]); if (!ids.length) return toast('No sites to export yet');
+/* ---------- choose what to export ---------- */
+const EXTRA_GROUP = 'Only at this site';
+const hasData = (s, i) => !!(s.counts[i.id] || s.targets[i.id] || s.inotes[i.id] || (s.units[i.id] || []).length);
+function exportOpts() { let o = {}; try { o = JSON.parse(localStorage.getItem('tally.export') || '{}') || {}; } catch (e) { } return { layout: 'category', units: true, notes: true, details: true, zeros: false, ...o }; }
+function exportSheet(ids) {
+  const all = ids.filter(i => sites[i]); if (!all.length) return toast('No sites to export yet');
+  all.forEach(i => fix(sites[i]));
+  const opt = exportOpts(), on = new Set(all), off = new Set(), open = new Set();
+  const cats = () => {
+    const m = new Map(), seen = new Map();
+    for (const id of all) if (on.has(id)) for (const i of itemsFor(sites[id])) {
+      if (!opt.zeros && !hasData(sites[id], i)) continue;
+      const g = i.group || 'Other'; if (!m.has(g)) m.set(g, []);
+      let r = seen.get(i.id); if (!r) { r = { id: i.id, name: i.name, n: 0 }; seen.set(i.id, r); m.get(g).push(r); }
+      r.n += sites[id].counts[i.id] || 0;
+    }
+    return [...m].map(([g, items]) => ({ g, items }));
+  };
+  openSheet(() => {
+    const cs = cats(), n = cs.reduce((a, c) => a + c.items.filter(i => !off.has(i.id)).length, 0), ok = n && on.size;
+    const chk = (k, label) => `<label class="ck"><input type="checkbox" data-o="${k}"${opt[k] ? ' checked' : ''}> ${label}</label>`;
+    panel.innerHTML = head('Export to Excel') +
+      (all.length > 1 ? `<h3>Sites</h3><div class="bar"><button class="btn" data-s="sall">All</button><button class="btn" data-s="snone">None</button></div>${all.map(i => `<label class="ck"><input type="checkbox" data-site="${esc(i)}"${on.has(i) ? ' checked' : ''}> <span>${esc(sites[i].name)}</span></label>`).join('')}` : '') +
+      `<h3>Tabs in the spreadsheet</h3><div class="radio"><label class="ck"><input type="radio" name="xl" value="category"${opt.layout === 'category' ? ' checked' : ''}> One per category</label><label class="ck"><input type="radio" name="xl" value="site"${opt.layout === 'site' ? ' checked' : ''}> One per site</label></div>
+      <h3>Categories</h3><p class="hint" style="margin:2px 0 6px">Untick what you don't want. Tap Items to pick single items.</p><div class="bar"><button class="btn" data-s="call">All</button><button class="btn" data-s="cnone">None</button></div>
+      ${cs.map((c, k) => { const picked = c.items.filter(i => !off.has(i.id)).length; return `<div class="orow"><div style="display:flex;align-items:center;gap:8px"><label class="ck" style="flex:1"><input type="checkbox" data-cat="${k}"${picked ? ' checked' : ''}> <span><b>${esc(c.g)}</b> <small>${picked === c.items.length ? c.items.length + ' item' + (c.items.length === 1 ? '' : 's') : picked + ' of ' + c.items.length + ' items'}</small></span></label><button class="btn" data-s="open" data-k="${k}" aria-expanded="${open.has(c.g)}">${open.has(c.g) ? 'Hide' : 'Items'}</button></div>${open.has(c.g) ? `<div style="padding-left:26px">${c.items.map(i => `<label class="ck"><input type="checkbox" data-item="${esc(i.id)}"${off.has(i.id) ? '' : ' checked'}> <span>${esc(i.name)} <small>${i.n}</small></span></label>`).join('')}</div>` : ''}</div>`; }).join('') || '<p class="empty">Nothing counted yet. Turn on “Items at zero” below to export the blank list.</p>'}
+      <h3>Include</h3>${chk('units', 'Logged units (asset tags, serials, rooms, ports)')}${chk('notes', 'Item notes')}${chk('details', 'Site details (address, contact, site notes)')}${chk('zeros', 'Items at zero')}
+      <button class="btn pri" data-s="go" style="width:100%;margin-top:12px"${ok ? '' : ' disabled'}>${ok ? `Export ${n} item${n === 1 ? '' : 's'}` : 'Nothing picked'}</button>`;
+    panel.querySelectorAll('[data-cat]').forEach(b => { const c = cs[+b.dataset.cat], p = c.items.filter(i => !off.has(i.id)).length; b.indeterminate = p > 0 && p < c.items.length; });
+  });
+  const again = () => { const y = panel.scrollTop; redraw(); panel.scrollTop = y; };
+  panel.onchange = e => {
+    const t = e.target, d = t.dataset;
+    if (t.name === 'xl') opt.layout = t.value;
+    if (d.o) opt[d.o] = t.checked;
+    if (d.site) t.checked ? on.add(d.site) : on.delete(d.site);
+    if (d.item) t.checked ? off.delete(d.item) : off.add(d.item);
+    if (d.cat) cats()[+d.cat].items.forEach(i => t.checked ? off.delete(i.id) : off.add(i.id));
+    again();
+  };
+  panel.onclick = e => {
+    const b = e.target.closest('[data-s]'); if (!b) return;
+    switch (b.dataset.s) {
+      case 'sall': all.forEach(i => on.add(i)); return again();
+      case 'snone': on.clear(); return again();
+      case 'call': off.clear(); return again();
+      case 'cnone': cats().forEach(c => c.items.forEach(i => off.add(i.id))); return again();
+      case 'open': { const g = cats()[+b.dataset.k].g; open.has(g) ? open.delete(g) : open.add(g); return again(); }
+      case 'go': {
+        try { localStorage.setItem('tally.export', JSON.stringify(opt)); } catch (x) { }
+        const pick = all.filter(i => on.has(i)); closeSheet();
+        return exportXLSX(pick, { ...opt, off });
+      }
+    }
+  };
+}
+
+const UNIT_COLS = [['Type', 'kind'], ['Computer name', 'host'], ['Asset tag', 'tag'], ['Serial', 'sn'], ['Room / location', 'room'], ['Port / connected to', 'port'], ['MAC address', 'mac'], ['Terminal ID', 'tid'], ['Note', 'note']];
+const SITE_COLS = [['Department / area', 'place'], ['Address', 'addr'], ['City', 'city'], ['County', 'county'], ['State', 'state'], ['ZIP', 'zip'], ['Phone', 'phone'], ['Ticket / project', 'ticket'], ['Contact', 'contact'], ['Date', 'date'], ['Notes', 'notes']];
+/* Unit rows as a table, leaving out columns nobody filled in. */
+function unitTable(list, withSite) {
+  const cols = UNIT_COLS.filter(([, k]) => list.some(x => x.u[k]));
+  return [[...(withSite ? ['Site'] : []), 'Item', ...cols.map(c => c[0]), 'Logged'], ...list.map(x => [...(withSite ? [x.site] : []), x.item, ...cols.map(([, k]) => x.u[k] || ''), when(x.u.t)])];
+}
+function buildWorkbook(ids, opt) {
   const X = XLSX.utils, wb = X.book_new(), used = new Set();
-  const sname = n => { let b = String(n).replace(/[\[\]:*?\/\\]/g, '').slice(0, 28) || 'Site', k = b, i = 2; while (used.has(k.toLowerCase())) k = b.slice(0, 25) + ' ' + i++; used.add(k.toLowerCase()); return k; };
-  const add = (rows, name, w) => { const ws = X.aoa_to_sheet(rows); ws['!cols'] = w.map(x => ({ wch: x })); X.book_append_sheet(wb, ws, sname(name)); };
-  const list = ids.map(i => fix(sites[i]));
+  const sname = n => { const b = String(n).replace(/\//g, '-').replace(/[\[\]:*?\\]/g, '').replace(/^'+|'+$/g, '').trim().slice(0, 28) || 'Sheet'; let k = b, i = 2; while (used.has(k.toLowerCase()) || k.toLowerCase() === 'history') k = b.slice(0, 25) + ' ' + i++; used.add(k.toLowerCase()); return k; };
+  const add = (rows, name) => {
+    const ws = X.aoa_to_sheet(rows), w = [];
+    for (const r of rows) r.forEach((v, c) => { w[c] = Math.min(42, Math.max(w[c] || 9, String(v ?? '').length + 2)); });
+    ws['!cols'] = w.map(wch => ({ wch })); X.book_append_sheet(wb, ws, sname(name));
+  };
+  const names = new Set(), list = ids.map(i => { const s = fix(sites[i]); let l = s.name, n = 2; while (names.has(l.toLowerCase())) l = s.name + ' (' + n++ + ')'; names.add(l.toLowerCase()); return { s, l }; });
+  const pick = s => itemsFor(s).filter(i => !opt.off.has(i.id) && (opt.zeros || hasData(s, i)));
+  const cnt = (s, i) => s.counts[i.id] || 0, sum = (s, items) => items.reduce((a, i) => a + cnt(s, i), 0);
+  const groups = []; for (const { s } of list) for (const i of itemsFor(s)) { const g = i.group || 'Other'; if (!groups.includes(g)) groups.push(g); }
+  const used2 = groups.filter(g => list.some(({ s }) => pick(s).some(i => (i.group || 'Other') === g)));
+  const inG = (s, g) => pick(s).filter(i => (i.group || 'Other') === g);
+  const left = (c, t) => t ? Math.max(0, t - c) : '';
+  if (opt.layout === 'category') {
+    const det = opt.details ? SITE_COLS : [];
+    const rows = [['Site', ...det.map(c => c[0]), ...(opt.details ? ['Status'] : []), ...used2.map(g => g === EXTRA_GROUP ? 'Site extras' : g), 'Total']];
+    for (const { s, l } of list) rows.push([l, ...det.map(([, k]) => s[k] || ''), ...(opt.details ? [s.done ? 'Done' : 'Open'] : []), ...used2.map(g => sum(s, inG(s, g))), sum(s, pick(s))]);
+    if (list.length > 1) rows.push(['All sites', ...det.map(() => ''), ...(opt.details ? [''] : []), ...used2.map(g => list.reduce((a, { s }) => a + sum(s, inG(s, g)), 0)), list.reduce((a, { s }) => a + sum(s, pick(s)), 0)]);
+    add(rows, 'Overview');
+    for (const g of used2) {
+      const r = [['Category', g], [], ['Site', 'Item', 'Count', 'Target', 'Remaining', ...(opt.notes ? ['Notes'] : [])]], us = []; let tot = 0;
+      for (const { s, l } of list) for (const i of inG(s, g)) {
+        const c = cnt(s, i), t = s.targets[i.id] || ''; tot += c;
+        r.push([l, i.name, c, t, left(c, t), ...(opt.notes ? [s.inotes[i.id] || ''] : [])]);
+        for (const u of s.units[i.id] || []) us.push({ site: l, item: i.name, u });
+      }
+      r.push([], ['Total', '', tot]);
+      if (opt.units && us.length) r.push([], ['Logged units'], ...unitTable(us, true));
+      add(r, g === EXTRA_GROUP ? 'Site extras' : g);
+    }
+    return wb;
+  }
   if (list.length > 1) {
-    const rows = [['Item', 'Group', ...list.map(s => s.name), 'Total']];
-    for (const i of master.items) { const cs = list.map(s => s.counts[i.id] || 0); rows.push([i.name, i.group || '', ...cs, cs.reduce((a, b) => a + b, 0)]); }
-    list.forEach((s, k) => s.extra.forEach(i => { const cs = list.map((_, j) => j === k ? (s.counts[i.id] || 0) : ''); rows.push([i.name, 'Only at ' + s.name, ...cs, s.counts[i.id] || 0]); }));
-    const tots = list.map(totalOf); rows.push(['Total', '', ...tots, tots.reduce((a, b) => a + b, 0)]);
-    add(rows, 'Summary', [28, 16, ...list.map(() => 14), 10]);
-    add([['Site', 'Department / area', 'Address', 'City', 'County', 'State', 'ZIP', 'Phone', 'Contact', 'Ticket', 'Date', 'Status', 'Total', 'Notes'], ...list.map(s => [s.name, s.place || '', s.addr || '', s.city || '', s.county || '', s.state || '', s.zip || '', s.phone || '', s.contact || '', s.ticket || '', s.date || '', s.done ? 'Done' : 'Open', totalOf(s), s.notes || ''])], 'Sites', [26, 16, 24, 14, 14, 12, 8, 14, 16, 12, 11, 8, 7, 30]);
+    const rows = [['Item', 'Group', ...list.map(x => x.l), 'Total']], done = new Map();
+    for (const { s } of list) for (const i of pick(s)) if (!done.has(i.id)) done.set(i.id, i);
+    for (const g of used2) for (const i of done.values()) if ((i.group || 'Other') === g) { const cs = list.map(({ s }) => cnt(s, i)); rows.push([i.name, g, ...cs, cs.reduce((a, b) => a + b, 0)]); }
+    const ts = list.map(({ s }) => sum(s, pick(s))); rows.push(['Total', '', ...ts, ts.reduce((a, b) => a + b, 0)]);
+    add(rows, 'Summary');
   }
-  const allU = [['Site', 'Item', 'Type', 'Computer name', 'Asset tag', 'Serial', 'Room / location', 'Port / connected to', 'MAC address', 'Terminal ID', 'Note', 'Logged']];
-  for (const s of list) {
-    const rows = [['Site', s.name], ['Department / area', s.place || ''], ['Address', s.addr || ''], ['City', s.city || ''], ['County', s.county || ''], ['State', s.state || ''], ['ZIP', s.zip || ''], ['Phone', s.phone || ''], ['Ticket / project', s.ticket || ''], ['Contact', s.contact || ''], ['Date', s.date || ''], ['Status', s.done ? 'Done' : 'Open'], ['Notes', s.notes || ''], [], ['Item', 'Group', 'Count', 'Target', 'Remaining', 'Notes']];
-    for (const i of itemsFor(s)) { const c = s.counts[i.id] || 0, t = s.targets[i.id] || '', n = s.inotes[i.id] || ''; if (c || t || n) rows.push([i.name, i.group || '', c, t, t ? Math.max(0, t - c) : '', n]); }
-    rows.push(['Total', '', totalOf(s)]);
-    const bt = []; for (const i of itemsFor(s)) for (const [k, n] of Object.entries(kindCounts(s.units[i.id]))) bt.push([i.name, k, n]);
-    if (bt.length) rows.push([], ['Logged by type'], ['Item', 'Type', 'Count'], ...bt);
-    const us = []; for (const i of itemsFor(s)) for (const u of s.units[i.id] || []) { us.push([i.name, u.kind || '', u.host || '', u.tag || '', u.sn || '', u.room || '', u.port || '', u.mac || '', u.tid || '', u.note || '', when(u.t)]); allU.push([s.name, ...us[us.length - 1]]); }
-    if (us.length) rows.push([], ['Logged units'], ['Item', 'Type', 'Computer name', 'Asset tag', 'Serial', 'Room / location', 'Port / connected to', 'MAC address', 'Terminal ID', 'Note', 'Logged'], ...us);
-    add(rows, s.name, [26, 18, 16, 16, 18, 30, 20]);
+  const allU = [];
+  for (const { s, l } of list) {
+    const items = pick(s), rows = [['Site', l], ['Department / area', opt.details ? s.place || '' : '']], us = [], bt = [];
+    if (opt.details) rows.push(...SITE_COLS.slice(1).map(([h, k]) => [h, s[k] || '']), ['Status', s.done ? 'Done' : 'Open']);
+    rows.push([], ['Item', 'Group', 'Count', 'Target', 'Remaining', ...(opt.notes ? ['Notes'] : [])]);
+    for (const i of items) {
+      const c = cnt(s, i), t = s.targets[i.id] || ''; rows.push([i.name, i.group || '', c, t, left(c, t), ...(opt.notes ? [s.inotes[i.id] || ''] : [])]);
+      for (const [k, n] of Object.entries(kindCounts(s.units[i.id]))) bt.push([i.name, k, n]);
+      for (const u of s.units[i.id] || []) us.push({ site: l, item: i.name, u });
+    }
+    rows.push(['Total', '', sum(s, items)]);
+    if (opt.units && bt.length) rows.push([], ['Logged by type'], ['Item', 'Type', 'Count'], ...bt);
+    if (opt.units && us.length) rows.push([], ['Logged units'], ...unitTable(us, false));
+    allU.push(...us); add(rows, l);
   }
-  if (list.length > 1 && allU.length > 1) add(allU, 'All logged units', [22, 22, 12, 18, 16, 16, 18, 30, 20]);
-  const filename = (list.length > 1 ? 'Site tally - all sites' : 'Site tally - ' + (safe(list[0].name) || 'site')) + ' - ' + today() + '.xlsx';
+  if (opt.units && list.length > 1 && allU.length) add(unitTable(allU, true), 'All logged units');
+  return wb;
+}
+async function exportXLSX(ids, opt) {
+  const list = ids.map(i => fix(sites[i])), wb = buildWorkbook(ids, opt);
+  const filename = (list.length > 1 ? 'Site tally - ' + list.length + ' sites' : 'Site tally - ' + (safe(list[0].name) || 'site')) + ' - ' + today() + '.xlsx';
   try {
     const data = XLSX.write(wb, { bookType: 'xlsx', type: 'base64' });
     const w = await Filesystem.writeFile({ path: filename, data, directory: Directory.Cache });
