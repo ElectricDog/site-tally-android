@@ -2,7 +2,7 @@ import { CapacitorHttp, Capacitor, registerPlugin } from '@capacitor/core';
 import { FirebaseAuthentication } from '@capacitor-firebase/authentication';
 import { FirebaseFirestore } from '@capacitor-firebase/firestore';
 import { Geolocation } from '@capacitor/geolocation';
-import { Filesystem, Directory } from '@capacitor/filesystem';
+import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 import { App } from '@capacitor/app';
 import * as XLSX from 'xlsx';
@@ -82,23 +82,31 @@ async function stopSync() { for (const id of listeners) { try { await FirebaseFi
 async function startSync() {
   await stopSync(); setMode('connecting');
   let gotM = false, gotS = false;
+  const fromCloud = new Set();
   const done = () => {
     if (!(gotM && gotS) || ready) return;
     ready = true; setMode('sync');
-    if (mergeOnSync) { mergeOnSync = false; for (const id of Object.keys(sites)) dirty['site:' + id] = true; saveLocal(); }
+    if (mergeOnSync) { mergeOnSync = false; for (const id of Object.keys(sites)) if (!fromCloud.has(id)) dirty['site:' + id] = true; saveLocal(); }
     Object.keys(dirty).forEach(k => { if (dirty[k]) flush(k); });
   };
   listeners.push(await FirebaseFirestore.addDocumentSnapshotListener({ reference: base() + '/app/master' }, (ev, err) => {
     if (err || !ev) { setMode('error'); return; }
     const s = ev.snapshot, fc = s.metadata && s.metadata.fromCache;
-    if (s.data && !dirty.master && !busy.master) { master = { items: s.data.items || [], ...(s.data.rules ? { rules: s.data.rules } : {}), ...(s.data.presets ? { presets: s.data.presets } : {}), ...(s.data.mig ? { mig: s.data.mig } : {}) }; if (migrateMaster()) persist('master'); saveLocal(); render(); }
+    if (s.data && mergeOnSync && !gotM) {
+      // First sync after signing in: the account's list wins, and this phone's own additions are added to it.
+      const merged = mergeMaster(s.data, master);
+      master = merged.master; dirty.master = merged.added;
+      if (migrateMaster()) dirty.master = true;
+      saveLocal(); render();
+    } else if (s.data && !dirty.master && !busy.master) { master = { items: s.data.items || [], ...(s.data.rules ? { rules: s.data.rules } : {}), ...(s.data.presets ? { presets: s.data.presets } : {}), ...(s.data.mig ? { mig: s.data.mig } : {}) }; if (migrateMaster()) persist('master'); saveLocal(); render(); }
     if (!s.data && !fc && !gotM) dirty.master = true; // first time: upload this phone's list
     if (!fc || s.data) { gotM = true; done(); }
   }));
   listeners.push(await FirebaseFirestore.addCollectionSnapshotListener({ reference: base() + '/sites' }, (ev, err) => {
     if (err || !ev) { setMode('error'); return; }
     const seen = new Set();
-    for (const s of ev.snapshots) { if (!s.data) continue; const id = s.data.id || s.id; seen.add(id); const k = 'site:' + id; if (!dirty[k] && !busy[k]) sites[id] = s.data; }
+    for (const s of ev.snapshots) { if (!s.data) continue; const id = s.data.id || s.id; seen.add(id); const k = 'site:' + id; const mine = sites[id];
+      if (mergeOnSync ? (!mine || (s.data.updated || 0) >= (mine.updated || 0)) : (!dirty[k] && !busy[k])) { sites[id] = s.data; if (mergeOnSync) { dirty[k] = false; fromCloud.add(id); } } else if (mergeOnSync && mine) fillIn(mine, fix(clone(s.data))); }
     const fc = ev.snapshots.some(s => s.metadata && s.metadata.fromCache);
     if (!fc && !mergeOnSync) for (const id of Object.keys(sites)) if (!seen.has(id) && !dirty['site:' + id] && !busy['site:' + id]) delete sites[id];
     if (!fc) { gotS = true; done(); }
@@ -106,6 +114,75 @@ async function startSync() {
     saveLocal(); render();
   }));
   setTimeout(() => { if (!ready) setMode('error'); }, 12000);
+}
+
+/* ---------- backups and merging ---------- */
+function mergeMaster(main, other) {
+  const m = clone(main); m.items = m.items || []; let added = false;
+  const ids = new Set(m.items.map(i => i.id)), names = new Set(m.items.map(i => String(i.name).toLowerCase()));
+  for (const i of (other && other.items) || []) if (i && i.id && i.name && !ids.has(i.id) && !names.has(String(i.name).toLowerCase())) { m.items.push(i); ids.add(i.id); names.add(String(i.name).toLowerCase()); added = true; }
+  const have = new Set((m.presets || []).map(p => p.id)), extra = ((other && other.presets) || []).filter(p => p && p.id && p.items && !have.has(p.id));
+  if (extra.length) { m.presets = [...(m.presets || []), ...extra]; added = true; }
+  if (!m.rules && other && other.rules) { m.rules = other.rules; added = true; }
+  return { master: m, added };
+}
+/* Reads a backup. If it was cut off part-way, keeps everything up to the last complete entry. */
+function readBackup(text) {
+  let t = String(text || ''); const a = t.indexOf('{'); if (a < 0) return null;
+  t = t.slice(a).trim();
+  try { return { data: JSON.parse(t), cut: false }; } catch (e) { }
+  const stack = []; let inS = false, es = false, best = null;
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i];
+    if (inS) { if (es) es = false; else if (c === '\\') es = true; else if (c === '"') inS = false; continue; }
+    if (c === '"') inS = true;
+    else if (c === '{') stack.push('}');
+    else if (c === '[') stack.push(']');
+    else if (c === '}' || c === ']') { if (stack.pop() !== c) break; best = [i + 1, stack.slice()]; if (!stack.length) break; }
+    else if (c === ',') best = [i, stack.slice()];
+  }
+  if (!best) return null;
+  try { return { data: JSON.parse(t.slice(0, best[0]) + best[1].reverse().join('')), cut: best[1].length > 0 }; } catch (e) { return null; }
+}
+/* Adds whatever site s has that site old is missing. Never changes what old already has. */
+function fillIn(old, s) {
+  let unitsN = 0;
+  fix(old);
+  const known = new Set(Object.values(old.units).flat().flatMap(u => [u.id, u.host].filter(Boolean)));
+  for (const [k, list] of Object.entries(s.units)) for (const u of list || []) if (u && u.id && !known.has(u.id) && !(u.host && known.has(u.host))) { (old.units[k] = old.units[k] || []).push(u); unitsN++; }
+  for (const f of ['counts', 'targets', 'inotes']) for (const [k, v] of Object.entries(s[f])) if (old[f][k] == null) old[f][k] = v;
+  for (const x of s.extra) if (!old.extra.some(y => y.id === x.id)) old.extra.push(x);
+  for (const [k, v] of Object.entries(s)) if (old[k] == null || old[k] === '') old[k] = v;
+  if (/^Recovered site/.test(old.name) && s.name) old.name = s.name;
+  return unitsN;
+}
+/* Adds a backup's sites without ever replacing newer or fuller data. */
+function importBackup(d, cut) {
+  let sitesN = 0, unitsN = 0;
+  for (const raw of Object.values(d.sites || {})) {
+    if (!raw || typeof raw !== 'object') continue;
+    const s = fix(clone(raw)), whole = !!(s.id && s.name);
+    if (!s.id) { const u = Object.values(d.sites).indexOf(raw); s.id = Object.keys(d.sites)[u]; }
+    const old = sites[s.id];
+    if (old && whole && !cut && (s.updated || 0) > (old.updated || 0)) sites[s.id] = s;
+    else if (old) {
+      unitsN += fillIn(old, s);
+      if (old.updated) old.updated = Date.now();
+    } else {
+      if (!s.name) s.name = 'Recovered site' + (s.city ? ' (' + s.city + ')' : '');
+      if (!s.created) s.created = Date.now();
+      s.done = !!s.done; sites[s.id] = s; unitsN += unitsOf(s);
+    }
+    persist('site:' + s.id); sitesN++;
+  }
+  master = mergeMaster(master, d.master).master; persist('master');
+  return { sitesN, unitsN };
+}
+async function shareBackup() {
+  try {
+    const w = await Filesystem.writeFile({ path: `Site Tally backup - ${today()}.json`, data: JSON.stringify({ app: 'site-tally', master, sites }), directory: Directory.Cache, encoding: Encoding.UTF8 });
+    await Share.share({ title: 'Site Tally backup', files: [w.uri], dialogTitle: 'Save or send backup' });
+  } catch (e) { if (!/cancel/i.test(String(e && e.message))) toast('Backup failed: ' + (e && e.message || e)); }
 }
 
 /* ---------- auth ---------- */
@@ -270,8 +347,8 @@ function homeMenu() {
   openSheet(() => {
     panel.innerHTML = head('Menu') + `<p class="hint" style="margin-top:0">${user ? 'Signed in as ' + esc(user.email || user.displayName) + '. Sites sync to your Google account.' : 'Not signed in. Everything is saved on this phone only.'}</p><div class="menu">
     ${user ? '<button data-s="out">Sign out</button>' : '<button data-s="in">Sign in with Google to sync</button>'}
-    <button data-s="import">Import a backup from the web version</button>
-    <button data-s="backup">Share a backup of everything</button>
+    <button data-s="import">Import a backup</button>
+    <button data-s="backup">Save a backup file</button>
     <button data-s="upd">Check for updates (you have build ${myBuild || '?'})</button></div>`;
   });
   panel.onclick = e => {
@@ -279,26 +356,37 @@ function homeMenu() {
     switch (b.dataset.s) {
       case 'out': closeSheet(); return signOut();
       case 'in': closeSheet(); return signIn();
-      case 'backup': return Share.share({ title: 'Site Tally backup', text: JSON.stringify({ app: 'site-tally', master, sites }) }).catch(() => { });
+      case 'backup': return shareBackup();
       case 'import': return importSheet();
       case 'upd': closeSheet(); return checkUpdate(true);
     }
   };
 }
 function importSheet() {
+  let found = null, txt = '';
   openSheet(() => {
-    panel.innerHTML = head('Import backup') + `<p class="hint" style="margin-top:0">In the web version, open the menu, tap “Copy backup”, then paste it here. Sites are added or updated; new master list items are added. Nothing is deleted.</p>
-    <textarea id="imp" rows="8" placeholder="Paste backup here"></textarea><button class="btn pri" data-s="go" style="width:100%;margin-top:10px">Import</button>`;
+    if (found) {
+      const list = Object.values(found.data.sites || {}), units = list.reduce((a, s) => a + unitsOf(s || {}), 0);
+      panel.innerHTML = head('Import backup') + (found.cut ? `<p style="margin:0 0 10px"><b>This backup is cut off.</b> The end is missing, so only the part before the cut can be brought back. If your sites are saved to your Google account, sign in first instead.</p>` : '') +
+        `<p class="hint">Found ${list.length} site${list.length === 1 ? '' : 's'}, ${units} logged unit${units === 1 ? '' : 's'} and ${((found.data.master || {}).items || []).length} master list items. Nothing you already have is deleted or replaced by older data.</p>
+        <div class="bar"><button class="btn pri" data-s="ok">${found.cut ? 'Import what’s there' : 'Import'}</button><button class="btn" data-s="back">Back</button></div>`;
+      return;
+    }
+    panel.innerHTML = head('Import backup') + `<p class="hint" style="margin-top:0">Pick a backup file saved from this app, or paste the text from the web version’s “Copy backup” button.</p>
+    <label class="btn pri filebtn">Choose a backup file<input type="file" id="impf" hidden></label>
+    <label>Or paste the backup text<textarea id="imp" rows="7">${esc(txt)}</textarea></label><button class="btn" data-s="go" style="width:100%;margin-top:10px">Read pasted text</button>`;
   });
+  const read = t => {
+    const r = readBackup(t);
+    if (!r || !r.data || !(r.data.sites || (r.data.master && r.data.master.items))) return toast('That doesn’t look like a Site Tally backup');
+    found = r; redraw();
+  };
+  panel.onchange = async e => { if (e.target.id === 'impf' && e.target.files[0]) read(await e.target.files[0].text()); };
   panel.onclick = e => {
-    if (!e.target.closest('[data-s=go]')) return;
-    let d; try { d = JSON.parse($('#imp').value); } catch (_) { return toast('That doesn’t look like a backup'); }
-    if (!d || !d.sites) return toast('That doesn’t look like a backup');
-    let n = 0;
-    for (const s of Object.values(d.sites)) { if (!s || !s.id || !s.name) continue; sites[s.id] = fix(s); persist('site:' + s.id); n++; }
-    const have = new Set(master.items.map(i => i.id)), names = new Set(master.items.map(i => i.name.toLowerCase()));
-    for (const i of (d.master && d.master.items) || []) if (!have.has(i.id) && !names.has(String(i.name).toLowerCase())) master.items.push(i);
-    persist('master'); closeSheet(); toast(`Imported ${n} site${n === 1 ? '' : 's'}`);
+    const b = e.target.closest('[data-s]'); if (!b) return;
+    if (b.dataset.s === 'go') { txt = $('#imp').value; return read(txt); }
+    if (b.dataset.s === 'back') { found = null; return redraw(); }
+    if (b.dataset.s === 'ok') { const r = importBackup(found.data, found.cut); closeSheet(); toast(`Imported ${r.sitesN} site${r.sitesN === 1 ? '' : 's'}`); }
   };
 }
 
