@@ -4,10 +4,12 @@ Equipment tally app: a master item list, one tab per site, +/- counters, per-uni
 
 ## One-time setup
 1. Firebase project with **Authentication > Google** turned on and a **Firestore** database.
-2. Android app in Firebase: package `com.electricdog.sitetally`, SHA-1 `C4:93:16:A0:B8:3C:95:91:5C:09:CA:BF:BB:FA:59:89:04:23:7E:74`.
+2. Android app in Firebase: package `com.electricdog.sitetally`, SHA-1 `5E:97:2E:2E:EB:FF:05:1E:FB:26:FE:D9:4B:80:22:DE:02:7D:24:8D`.
 3. Put `google-services.json` at `android/app/google-services.json`.
 4. Paste `firestore.rules` into Firestore > Rules and publish.
 
 Every push to `main` builds a signed APK. Download it from the **Releases** page.
 
-Keep this repo private: `keys/release.jks` is the signing key.
+The signing key is not in this repo. The build reads it from two GitHub Actions secrets: `SIGNING_KEY_B64` (the keystore, base64) and `SIGNING_KEY_PASSWORD`.
+
+The app checks this repo's latest release for updates and installs them itself.

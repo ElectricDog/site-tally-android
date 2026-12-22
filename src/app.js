@@ -150,6 +150,7 @@ function shell() {
     return;
   }
   if (view === 'home') app.innerHTML = `<div class="top"><h1>Site Tally</h1><span id="mode"></span><button class="ib" data-a="home-menu" aria-label="Menu">⋯</button></div>
+  <div id="upd"></div>
   <div class="bar"><button class="btn pri" data-a="new-site">+ New site</button><button class="btn" data-a="go-master" id="mbtn">Master list</button><button class="btn" data-a="export-all">Export all to Excel</button></div>
   <div class="tools"><input id="q" type="search" placeholder="Search sites" aria-label="Search sites"></div><div id="list"></div>
   <p class="hint">Each site gets every item on your master list, plus any extra items you add just for that site. Tap an item name to log asset tags, serials and notes.</p>`;
@@ -173,6 +174,7 @@ function fill() {
   const L = $('#list'); if (!L) return;
   if (view === 'home') {
     $('#mbtn').textContent = `Master list (${master.items.length})`;
+    $('#upd').innerHTML = updateInfo ? `<button class="upd" data-a="update"><b>Update available: build ${updateInfo.n}</b><span>${esc((updateInfo.notes.split('\n')[0] || 'Tap to install').slice(0, 90))}</span></button>` : '';
     const arr = Object.values(sites).map(fix).filter(s => !q || [s.name, s.place, s.ticket, s.addr, s.city].join(' ').toLowerCase().includes(q)).sort((a, b) => (a.done - b.done) || (b.updated || 0) - (a.updated || 0));
     L.innerHTML = arr.length ? arr.map(s => `<button class="card" data-a="open-site" data-id="${esc(s.id)}"><h2><span>${esc(s.name)}${s.done ? '<span class="chip">Done</span>' : ''}</span><b>${totalOf(s)}</b></h2><p>${[s.place, cityLine(s), s.ticket && ('#' + s.ticket), s.date].filter(Boolean).map(esc).join(' · ') || 'No details yet'}${unitsOf(s) ? ' · ' + unitsOf(s) + ' units logged' : ''}</p></button>`).join('') : `<div class="empty">${q ? 'No sites match that search.' : 'No sites yet. Tap “New site” to start a tally for a hospital, building or floor.'}</div>`;
   } else if (view === 'site') {
@@ -210,6 +212,7 @@ app.addEventListener('click', e => {
     case 'signin': return signIn();
     case 'localonly': localOnly = true; saveLocal(); view = 'home'; setMode('local'); return render(true);
     case 'home-menu': return homeMenu();
+    case 'update': return updateSheet();
     case 'new-site': return siteForm();
     case 'open-site': cur = id; view = 'site'; return render(true);
     case 'go-home': view = 'home'; cur = null; return render(true);
@@ -268,7 +271,8 @@ function homeMenu() {
     panel.innerHTML = head('Menu') + `<p class="hint" style="margin-top:0">${user ? 'Signed in as ' + esc(user.email || user.displayName) + '. Sites sync to your Google account.' : 'Not signed in. Everything is saved on this phone only.'}</p><div class="menu">
     ${user ? '<button data-s="out">Sign out</button>' : '<button data-s="in">Sign in with Google to sync</button>'}
     <button data-s="import">Import a backup from the web version</button>
-    <button data-s="backup">Share a backup of everything</button></div>`;
+    <button data-s="backup">Share a backup of everything</button>
+    <button data-s="upd">Check for updates (you have build ${myBuild || '?'})</button></div>`;
   });
   panel.onclick = e => {
     const b = e.target.closest('[data-s]'); if (!b) return;
@@ -277,6 +281,7 @@ function homeMenu() {
       case 'in': closeSheet(); return signIn();
       case 'backup': return Share.share({ title: 'Site Tally backup', text: JSON.stringify({ app: 'site-tally', master, sites }) }).catch(() => { });
       case 'import': return importSheet();
+      case 'upd': closeSheet(); return checkUpdate(true);
     }
   };
 }
@@ -880,6 +885,54 @@ async function exportXLSX(ids) {
   } catch (e) { if (!/cancel/i.test(String(e && e.message))) toast('Export failed: ' + (e && e.message || e)); }
 }
 
+
+/* ---------- in-app updates (GitHub Releases) ---------- */
+const Updater = registerPlugin('Updater');
+const REPO = 'ElectricDog/site-tally-android';
+let updateInfo = null, myBuild = 0;
+async function checkUpdate(manual) {
+  try {
+    if (!myBuild) { try { myBuild = parseInt((await App.getInfo()).build) || 0; } catch (e) { } }
+    const r = await CapacitorHttp.get({ url: `https://api.github.com/repos/${REPO}/releases/latest`, headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'SiteTally' } });
+    try { localStorage.setItem('tally.updchk', String(Date.now())); } catch (e) { }
+    if (r.status !== 200) { if (manual) toast(r.status === 404 ? 'Can’t see the builds. Is the GitHub repo public?' : 'Couldn’t check for updates (' + r.status + ')'); return; }
+    const d = typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
+    const n = parseInt(String(d.tag_name || '').replace(/\D/g, '')) || 0;
+    const a = (d.assets || []).find(x => /\.apk$/i.test(x.name));
+    if (a && n > myBuild) { updateInfo = { n, url: a.browser_download_url, notes: String(d.body || '').trim(), size: a.size }; if (view === 'home') fill(); if (manual) updateSheet(); }
+    else { updateInfo = null; if (manual) toast(`You’re on the newest build (${myBuild})`); }
+  } catch (e) { if (manual) toast('Couldn’t check for updates. Check your signal.'); }
+}
+function updateSheet() {
+  if (!updateInfo) return checkUpdate(true);
+  let state = 'ready', pct = 0, err = '';
+  openSheet(() => {
+    const u = updateInfo;
+    panel.innerHTML = head('Update to build ' + u.n) + `<p class="hint" style="margin-top:0">You have build ${myBuild || '?'}. ${u.size ? Math.round(u.size / 1048576) + ' MB download.' : ''}</p>
+    ${u.notes ? `<h3>What’s new</h3><p style="white-space:pre-wrap;margin:4px 0 12px">${esc(u.notes)}</p>` : ''}
+    ${state === 'perm' ? `<p class="hint">Android needs your OK to let Site Tally install its own updates. Tap below, turn on “Allow from this source”, then come back and tap Install again.</p><button class="btn" data-s="perm" style="width:100%;margin-bottom:8px">Open the setting</button>` : ''}
+    ${state === 'dl' ? `<div class="prog"><i style="width:${pct}%"></i></div><p class="hint">Downloading… ${pct}%</p>` : ''}
+    ${state === 'done' ? `<p class="hint">Android’s installer should be open. Tap Update there. Your sites are safe: they’re in your Google account and on this phone.</p>` : ''}
+    ${err ? `<p class="hint" style="color:var(--ac)">${esc(err)}</p>` : ''}
+    <button class="btn pri" data-s="go" style="width:100%"${state === 'dl' ? ' disabled' : ''}>${state === 'done' ? 'Open the installer again' : 'Install update'}</button>`;
+  });
+  panel.onchange = null;
+  panel.onclick = async e => {
+    const b = e.target.closest('[data-s]'); if (!b) return;
+    if (b.dataset.s === 'perm') return Updater.openInstallSettings();
+    if (b.dataset.s !== 'go') return;
+    err = '';
+    const ok = await Updater.canInstall().then(r => r.allowed).catch(() => true);
+    if (!ok) { state = 'perm'; return redraw(); }
+    state = 'dl'; pct = 0; redraw();
+    const h = await Updater.addListener('progress', p => { pct = p.pct; const bar = panel.querySelector('.prog i'), t = panel.querySelector('.prog + .hint'); if (bar) bar.style.width = pct + '%'; if (t) t.textContent = `Downloading… ${pct}%`; });
+    try { await Updater.downloadAndInstall({ url: updateInfo.url }); state = 'done'; }
+    catch (x) { state = 'ready'; err = 'Update failed: ' + (x && x.message || x); }
+    h.remove(); redraw();
+  };
+}
+App.addListener('resume', () => { if (redraw && panel.querySelector('[data-s=perm]')) Updater.canInstall().then(r => { if (r.allowed) toast('Allowed. Tap Install update.'); }); });
+
 /* ---------- back button ---------- */
 App.addListener('backButton', () => {
   if (!sheet.hidden) return closeSheet();
@@ -890,6 +943,8 @@ App.addListener('backButton', () => {
 /* ---------- start ---------- */
 (async () => {
   loadLocal();
+  App.getInfo().then(i => { myBuild = parseInt(i.build) || 0; }).catch(() => { });
+  setTimeout(() => { let last = 0; try { last = +localStorage.getItem('tally.updchk') || 0; } catch (e) { } if (Date.now() - last > 4 * 3600e3) checkUpdate(false); }, 3000);
   try { const r = await FirebaseAuthentication.getCurrentUser(); user = r.user; } catch (e) { user = null; }
   if (user) { view = 'home'; render(true); startSync(); }
   else if (localOnly) { if (migrateMaster()) persist('master'); view = 'home'; mode = 'local'; render(true); }

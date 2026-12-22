@@ -39,10 +39,22 @@ jobs:
           npm run build
           npx cap sync android
 
+      - name: Get signing key
+        env:
+          SIGNING_KEY_B64: ${{ secrets.SIGNING_KEY_B64 }}
+        run: |
+          if [ -z "$SIGNING_KEY_B64" ]; then
+            echo "::error::The SIGNING_KEY_B64 secret is missing. Add it under Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+          mkdir -p keys
+          echo "$SIGNING_KEY_B64" | base64 -d > keys/release.jks
+
       - name: Build APK
         working-directory: android
         env:
           BUILD_NUMBER: ${{ github.run_number }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
@@ -61,3 +73,4 @@ jobs:
           name: Site Tally build ${{ github.run_number }}
           files: out/*.apk
           make_latest: true
+          body: ${{ github.event.head_commit.message }}

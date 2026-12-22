@@ -25,9 +25,9 @@ android {
     signingConfigs {
         release {
             storeFile file('../../keys/release.jks')
-            storePassword 'sitetally123'
+            storePassword System.getenv('SIGNING_KEY_PASSWORD')
             keyAlias 'sitetally'
-            keyPassword 'sitetally123'
+            keyPassword System.getenv('SIGNING_KEY_PASSWORD')
         }
     }
     buildTypes {
