@@ -207,7 +207,16 @@ function readExcel(buf) {
     for (const x of s.extra) if (isPrinter(x)) for (const u of s.units[x.id] || []) names.set(unitLabel(u, x.name).toLowerCase(), u.id);
     for (const u of Object.values(s.units).flat()) {
       if (u.monOut) u.mons = u.monOut === 'None' ? 0 : parseInt(u.monOut) || '';
-      if (u.prnOut) { const l = u.prnOut.split(';').map(x => x.trim()).filter(Boolean); u.printers = l.map(n => names.get(n.toLowerCase())).filter(Boolean); u.prnOther = l.filter(n => !names.has(n.toLowerCase())).join('; '); }
+      if (u.prnOut) {
+        const l = u.prnOut.split(';').map(x => x.trim()).filter(Boolean), other = []; u.printers = [];
+        for (let n of l) {
+          let id = names.get(n.toLowerCase()), d = false;
+          if (!id && l.length > 1 && /_D$/.test(n)) { d = true; n = n.slice(0, -2); id = names.get(n.toLowerCase()); }
+          if (id) u.printers.push(id); else other.push(n);
+          if (d) u.defPrn = id || 'other:' + n;
+        }
+        u.prnOther = other.join('; ');
+      }
       delete u.monOut; delete u.prnOut;
     }
   }
@@ -245,7 +254,7 @@ function fillIn(old, s) {
     if (key) { moved[u.id] = known.get(key); continue; }
     (old.units[k] = old.units[k] || []).push(u); fresh.push(u); unitsN++;
   }
-  for (const u of fresh) if (u.printers) u.printers = u.printers.map(x => moved[x] || x);
+  for (const u of fresh) if (u.printers) { u.printers = u.printers.map(x => moved[x] || x); if (moved[u.defPrn]) u.defPrn = moved[u.defPrn]; }
   for (const f of ['counts', 'targets', 'inotes']) for (const [k, v] of Object.entries(s[f])) if (old[f][k] == null) old[f][k] = v;
   for (const x of s.extra) if (!old.extra.some(y => y.id === x.id)) old.extra.push(x);
   for (const [k, v] of Object.entries(s)) if (old[k] == null || old[k] === '') old[k] = v;
@@ -797,8 +806,18 @@ const unitLabel = (u, name) => u.host || u.ip || u.tag || u.sn || name || 'Unit'
 const unitsWhere = (s, test) => itemsFor(s).filter(test).flatMap(i => (s.units[i.id] || []).map(u => ({ u, item: i.name, label: unitLabel(u, i.name) })));
 const sitePrinters = s => unitsWhere(s, i => !isComputer(i) && isPrinter(i));
 const siteComputers = s => unitsWhere(s, isComputer);
-const printersOf = (s, u) => [...sitePrinters(s).filter(p => (u.printers || []).includes(p.u.id)).map(p => p.label), ...(u.prnOther ? [u.prnOther] : [])];
-const computersOf = (s, u) => siteComputers(s).filter(c => (c.u.printers || []).includes(u.id)).map(c => c.label);
+const otherPrinters = t => String(t || '').split(/[;,]/).map(x => x.trim()).filter(Boolean);
+/* Every printer a computer uses, with a key for each. One of them can be the default (u.defPrn holds its key). */
+const printerLinks = (s, ids, other) => [...sitePrinters(s).filter(p => (ids || []).includes(p.u.id)).map(p => ({ key: p.u.id, label: p.label })), ...otherPrinters(other).map(n => ({ key: 'other:' + n, label: n }))];
+const defaultOf = (s, u) => { const l = printerLinks(s, u.printers, u.prnOther); return l.length > 1 && l.some(p => p.key === u.defPrn) ? u.defPrn : ''; };
+const printersOf = (s, u) => { const d = defaultOf(s, u); return printerLinks(s, u.printers, u.prnOther).map(p => p.label + (d && p.key === d ? '_D' : '')); };
+const computersOf = (s, u) => siteComputers(s).filter(c => (c.u.printers || []).includes(u.id)).map(c => c.label + (defaultOf(s, c.u) === u.id ? ' (default)' : ''));
+/* Shows the default-printer choice once a computer has two or more printers. */
+function drawDefault(s, chosen) {
+  const box = $('#u_defbox'); if (!box) return;
+  const was = chosen ?? ($('#u_def') ? $('#u_def').value : ''), l = printerLinks(s, picked(), $('#u_prn').value);
+  box.innerHTML = l.length > 1 ? `<label>Default printer<select id="u_def"><option value="">Not set</option>${l.map(p => `<option value="${esc(p.key)}"${p.key === was ? ' selected' : ''}>${esc(p.label)}</option>`).join('')}</select></label><p class="hint" style="margin:2px 0 6px">The default printer shows with _D after its name.</p>` : '';
+}
 const monText = n => n == null || n === '' ? '' : +n === 0 ? 'No monitor' : +n === 1 ? 'Single monitor' : +n === 2 ? 'Dual monitors' : +n === 3 ? 'Triple monitors' : n + ' monitors';
 const monField = v => { const more = v != null && v !== '' && +v > 3; return `<label>Monitors<select id="u_mon">${[['', 'Not set'], ['0', 'None'], ['1', 'Single (1)'], ['2', 'Dual (2)'], ['3', 'Triple (3)'], ['more', 'More than 3…']].map(([k, l]) => `<option value="${k}"${(more ? 'more' : String(v ?? '')) === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label><label id="u_monbox"${more ? '' : ' hidden'}>How many monitors?<input id="u_monn" type="number" inputmode="numeric" min="4" value="${more ? +v : ''}" placeholder="e.g. 4"></label>`; };
 const monValue = () => { const v = $('#u_mon').value; return v === '' ? '' : v === 'more' ? (parseInt($('#u_monn').value) || '') : +v; };
@@ -829,7 +848,7 @@ function itemSheet(id) {
     <label>Room / location<input id="u_room" value="${esc(ed.room)}"></label><label>Port / connected to<input id="u_port" value="${esc(ed.port)}" placeholder="e.g. 3A-12, switch port, dock"></label>
     <label>Serial number<input id="u_sn" value="${esc(ed.sn)}" autocomplete="off" autocapitalize="characters"></label><label>MAC address<input id="u_mac" value="${esc(ed.mac)}" autocomplete="off" autocapitalize="characters" placeholder="e.g. 00:1A:2B:3C:4D:5E"></label>
     ${cr ? `<label>Terminal ID (TID)<input id="u_tid" value="${esc(ed.tid)}" autocomplete="off" autocapitalize="characters"></label>` : ''}<label>Type<input id="u_kind" value="${esc(ed.kind)}" list="kinds" placeholder="e.g. Clinical"></label></div>
-    ${pc ? `<div class="two">${monField(ed.mons)}</div><h3>Printers this computer uses</h3>${pickList(sitePrinters(s), x => (ed.printers || []).includes(x.id), 'No printers logged at this site yet. Log one under a printer item and it shows up here to tick.')}<label>Other printer (not logged)<input id="u_prn" value="${esc(ed.prnOther)}" autocomplete="off" placeholder="Printer name"></label>` : ''}
+    ${pc ? `<div class="two">${monField(ed.mons)}</div><h3>Printers this computer uses</h3>${pickList(sitePrinters(s), x => (ed.printers || []).includes(x.id), 'No printers logged at this site yet. Log one under a printer item and it shows up here to tick.')}<label>Other printer (not logged)<input id="u_prn" value="${esc(ed.prnOther)}" autocomplete="off" placeholder="Printer name"></label><div id="u_defbox"></div>` : ''}
     ${pr ? `<h3>Computers that use this printer</h3>${pickList(siteComputers(s), x => !!editing && (x.printers || []).includes(editing), 'No computers logged at this site yet.')}` : ''}
     <label>Unit note<input id="u_note" value="${esc(ed.note)}" placeholder="Condition, model, who uses it…"></label>
     <datalist id="kinds">${[...new Set(rules().map(r => r.type).filter(Boolean))].map(k => `<option value="${esc(k)}">`).join('')}</datalist>
@@ -837,13 +856,14 @@ function itemSheet(id) {
     <div class="bar"><button class="btn pri">${editing ? 'Save unit' : 'Log unit'}</button>${editing ? '<button type="button" class="btn" data-s="ucancel">Cancel</button>' : ''}</div></form>
     <ul class="units">${u.slice().reverse().map(x => `<li data-u="${esc(x.id)}"><div><b>${esc(x.host || x.tag || x.sn || 'Unit')}</b><span>${[x.kind, x.tag && x.tag !== x.host && 'Tag ' + x.tag, x.sn && 'SN ' + x.sn, x.ip && 'IP ' + x.ip, x.mac && 'MAC ' + x.mac, x.tid && 'TID ' + x.tid, x.room, x.port && 'Port ' + x.port, pc && monText(x.mons), pc && printersOf(s, x).length && 'Prints to ' + printersOf(s, x).join(', '), pr && computersOf(s, x).length && 'Used by ' + computersOf(s, x).join(', '), x.note].filter(Boolean).map(esc).join(' · ') || 'No details'}</span></div><button data-s="uedit">Edit</button><button data-s="udel" aria-label="Delete unit">✕</button></li>`).join('')}</ul>
     ${i.x ? `<h3>Extra item</h3><label>Name<input id="x_n" value="${esc(i.name)}"></label><div class="bar"><button class="btn" data-s="promote">Move to master list</button><button class="btn" data-s="xdel" style="color:var(--ac)">Remove from this site</button></div>` : ''}`;
+    if (pc) { drawDefault(s, ed.defPrn || ''); $('#u_prn').oninput = () => drawDefault(s); }
     $('#uf').onsubmit = e => {
       e.preventDefault(); const v = k => $('#u_' + k).value.trim();
       const rec = { tag: v('tag'), sn: v('sn'), host: v('host'), room: v('room'), port: v('port'), note: v('note'), kind: v('kind'), mac: v('mac').toUpperCase(), ...(cr ? { tid: v('tid') } : {}), ...(pr ? { ip: v('ip').replace(/\s+/g, '') } : {}) };
       if (pc) { rec.host = rec.host.toUpperCase(); rec.tag = (rec.tag || rec.host).toUpperCase(); if (!rec.host) rec.host = rec.tag; if (!rec.kind && rec.host) rec.kind = classify(rec.host).type; }
       const links = picked();
-      if (pc) Object.assign(rec, { mons: monValue(), prnOther: $('#u_prn').value.trim(), printers: links });
-      const link = uidNow => { if (pr) for (const { u: c } of siteComputers(s)) { const has = (c.printers || []).includes(uidNow), want = links.includes(c.id); if (want && !has) c.printers = [...(c.printers || []), uidNow]; if (!want && has) c.printers = c.printers.filter(x => x !== uidNow); } };
+      if (pc) Object.assign(rec, { mons: monValue(), prnOther: $('#u_prn').value.trim(), printers: links, defPrn: $('#u_def') ? $('#u_def').value : '' });
+      const link = uidNow => { if (pr) for (const { u: c } of siteComputers(s)) { const has = (c.printers || []).includes(uidNow), want = links.includes(c.id); if (want && !has) c.printers = [...(c.printers || []), uidNow]; if (!want && has) { c.printers = c.printers.filter(x => x !== uidNow); if (c.defPrn === uidNow) c.defPrn = ''; } } };
       if (!Object.entries(rec).some(([k, v]) => Array.isArray(v) ? v.length : v || v === 0)) return $('#u_' + (pc || pr ? 'host' : 'tag')).focus();
       if (editing) { mut(s, () => { Object.assign(s.units[id].find(x => x.id === editing), rec); link(editing); }); editing = null; redraw(); }
       else { const plus = $('#u_plus').checked, nid = uid(); mut(s, () => { (s.units[id] = s.units[id] || []).push({ id: nid, ...rec, t: Date.now() }); link(nid); if (plus) s.counts[id] = (s.counts[id] || 0) + 1; }, 'Unit logged' + (plus ? ', tally +1' : '')); redraw(); $('#u_' + (pc || pr ? 'host' : 'tag')).focus(); }
@@ -865,6 +885,7 @@ function itemSheet(id) {
   panel.onchange = e => {
     const t = e.target;
     monToggle(t);
+    if (t.dataset.link) drawDefault(s);
     if (t.id === 'i_c') { const n = Math.max(0, parseInt(t.value) || 0); mut(s, () => { if (n) s.counts[id] = n; else delete s.counts[id]; }); redraw(); }
     if (t.id === 'i_t') { const n = parseInt(t.value); mut(s, () => { if (n > 0) s.targets[id] = n; else delete s.targets[id]; }); }
     if (t.id === 'i_n') { const v = t.value.trim(); mut(s, () => { if (v) s.inotes[id] = v; else delete s.inotes[id]; }); }
