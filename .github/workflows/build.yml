@@ -57,7 +57,7 @@ jobs:
           SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon
+          ./gradlew assembleRelease --no-daemon --stacktrace
           mkdir -p ../out
           cp app/build/outputs/apk/release/app-release.apk ../out/SiteTally-${{ github.run_number }}.apk
 
