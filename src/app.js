@@ -106,7 +106,7 @@ async function startSync() {
     if (err || !ev) { setMode('error'); return; }
     const seen = new Set();
     for (const s of ev.snapshots) { if (!s.data) continue; const id = s.data.id || s.id; seen.add(id); const k = 'site:' + id; const mine = sites[id];
-      if (mergeOnSync ? (!mine || (s.data.updated || 0) >= (mine.updated || 0)) : (!dirty[k] && !busy[k])) { sites[id] = s.data; if (mergeOnSync) { dirty[k] = false; fromCloud.add(id); } } else if (mergeOnSync && mine) fillIn(mine, fix(clone(s.data))); }
+      if (mergeOnSync ? (!mine || (s.data.updated || 0) >= (mine.updated || 0)) : (!dirty[k] && !busy[k])) { putSite(id, s.data); if (mergeOnSync) { dirty[k] = false; fromCloud.add(id); } } else if (mergeOnSync && mine) fillIn(mine, fix(clone(s.data))); }
     const fc = ev.snapshots.some(s => s.metadata && s.metadata.fromCache);
     if (!fc && !mergeOnSync) for (const id of Object.keys(sites)) if (!seen.has(id) && !dirty['site:' + id] && !busy['site:' + id]) delete sites[id];
     if (!fc) { gotS = true; done(); }
@@ -134,6 +134,7 @@ function remap(s, map) {
   for (const [from, to] of Object.entries(map)) {
     for (const f of ['counts', 'targets', 'inotes']) if (s[f][from] != null) { if (s[f][to] == null) s[f][to] = s[f][from]; delete s[f][from]; hit = true; }
     if (s.units[from]) { s.units[to] = [...(s.units[to] || []), ...s.units[from]]; delete s.units[from]; hit = true; }
+    for (const u of Object.values(s.units).flat()) if (u && u.per && u.per[from] != null) { u.per = { ...u.per }; if (u.per[to] == null) u.per[to] = u.per[from]; delete u.per[from]; hit = true; }
   }
   return hit;
 }
@@ -151,7 +152,7 @@ function readExcel(buf) {
   const str = v => v == null ? '' : String(v).trim(), items = new Map(); let raw = [];
   const itemId = (name, group) => { const k = name.toLowerCase(); if (!items.has(k)) { const m = findMaster(name), it = { id: m ? m.id : uid() + items.size, name, group: group || 'Other' }; items.set(k, it); if (!m) out.master.items.push(it); } return items.get(k).id; };
   const META = { 'department / area': 'place', address: 'addr', city: 'city', county: 'county', state: 'state', zip: 'zip', phone: 'phone', 'ticket / project': 'ticket', contact: 'contact', date: 'date', notes: 'notes' };
-  const COL = { 'asset tag': 'tag', serial: 'sn', 'computer name': 'host', 'printer name': 'host', 'device name': 'host', 'ip address': 'ip', brand: 'brand', model: 'model', 'operating system': 'os', memory: 'ram', storage: 'disk', 'screen size': 'size', connection: 'conn', 'toner / label type': 'supply', 'battery date': 'batt', condition: 'cond', monitors: 'monOut', 'connected printers': 'prnOut', 'room / location': 'room', 'port / connected to': 'port', 'mac address': 'mac', 'terminal id': 'tid', note: 'note', type: 'kind' };
+  const COL = { 'asset tag': 'tag', serial: 'sn', 'computer name': 'host', 'printer name': 'host', 'device name': 'host', 'ip address': 'ip', brand: 'brand', model: 'model', 'operating system': 'os', memory: 'ram', storage: 'disk', 'screen size': 'size', connection: 'conn', 'toner / label type': 'supply', 'battery date': 'batt', condition: 'cond', monitors: 'monOut', 'connected printers': 'prnOut', peripherals: 'perOut', 'room / location': 'room', 'port / connected to': 'port', 'mac address': 'mac', 'terminal id': 'tid', note: 'note', type: 'kind' };
   for (const sn of wb.SheetNames) {
     const rows = XLSX.utils.sheet_to_json(wb.Sheets[sn], { header: 1, raw: true, defval: '' }).map(r => r.map(str));
     if (!rows.length || rows[0][0] !== 'Site' || !rows[0][1] || (rows[1] || [])[0] !== 'Department / area') continue;
@@ -217,7 +218,8 @@ function readExcel(buf) {
         }
         u.prnOther = other.join('; ');
       }
-      delete u.monOut; delete u.prnOut;
+      if (u.perOut) { u.per = {}; for (const x of u.perOut.split(';')) { const m = x.trim().match(/^(\d+)\s*[×x]\s*(.+)$/); if (!m) continue; const e = s.extra.find(y => y.name.toLowerCase() === m[2].toLowerCase()); u.per[e ? e.id : itemId(m[2], 'Peripherals')] = +m[1]; } }
+      delete u.monOut; delete u.prnOut; delete u.perOut;
     }
   }
   return Object.keys(out.sites).length ? { data: out, cut: false, excel: true } : null;
@@ -316,10 +318,15 @@ const itemsFor = s => [...master.items.map(i => ({ ...i, x: 0 })), ...s.extra.ma
 const totalOf = s => itemsFor(fix(s)).reduce((a, i) => a + (s.counts[i.id] || 0), 0);
 const unitsOf = s => Object.values(s.units || {}).reduce((a, u) => a + u.length, 0);
 const cityLine = s => [s.city, s.state].filter(Boolean).join(', ');
+/* Replaces a site's data without breaking a screen that already has it open. */
+function putSite(id, data) {
+  const x = sites[id]; if (!x) { sites[id] = data; return; }
+  if (x === data) return; for (const k of Object.keys(x)) delete x[k]; Object.assign(x, data); fix(x);
+}
 function mut(s, fn, msg) { undo.push({ id: s.id, data: clone(s) }); if (undo.length > 40) undo.shift(); fn(); s.updated = Date.now(); persist('site:' + s.id); if (msg) toast(msg, true); }
 let tt;
 function toast(msg, canUndo) { $('#tmsg').textContent = msg; $('#tundo').hidden = !canUndo; $('#toast').hidden = false; clearTimeout(tt); tt = setTimeout(() => $('#toast').hidden = true, 4500); }
-$('#tundo').onclick = () => { const u = undo.pop(); if (!u) return; sites[u.id] = u.data; persist('site:' + u.id); $('#toast').hidden = true; render(true); if (!sheet.hidden && redraw) redraw(); };
+$('#tundo').onclick = () => { const u = undo.pop(); if (!u) return; putSite(u.id, u.data); persist('site:' + u.id); $('#toast').hidden = true; render(true); if (!sheet.hidden && redraw) redraw(); };
 
 /* ---------- views ---------- */
 function render(force) {
@@ -387,7 +394,7 @@ function fill() {
 function rowHTML(s, i) {
   const c = s.counts[i.id] || 0, t = s.targets[i.id], u = (s.units[i.id] || []).length, n = s.inotes[i.id];
   const kl = kindsLine(s.units[i.id]);
-  const meta = [t ? `<span class="${c >= t ? 'met' : ''}">${c} of ${t}</span>` : '', kl || (u ? u + ' logged' : ''), modelsLine(s.units[i.id]) && esc(modelsLine(s.units[i.id])), n ? 'has note' : ''].filter(Boolean).join(' · ');
+  const meta = [t ? `<span class="${c >= t ? 'met' : ''}">${c} of ${t}</span>` : '', kl || (u ? u + ' logged' : ''), u && c > u ? (c - u) + ' blank' : '', modelsLine(s.units[i.id]) && esc(modelsLine(s.units[i.id])), n ? 'has note' : ''].filter(Boolean).join(' · ');
   return `<div class="row${c ? ' on' : ''}" data-id="${esc(i.id)}"><button class="nm" data-a="item">${esc(i.name)}${meta ? `<small>${meta}</small>` : ''}</button><button class="st" data-a="dec" aria-label="Remove one ${esc(i.name)}">−</button><output class="ct">${c}</output><button class="st pl" data-a="inc" aria-label="Add one ${esc(i.name)}">+</button></div>`;
 }
 
@@ -756,7 +763,7 @@ function parseNames(text) {
 }
 
 function pasteSheet(fixed, text0) {
-  const s = fix(sites[cur]); let rows = null, txt = text0 || '', room = '', plus = true, mons = '';
+  const s = fix(sites[cur]); let rows = null, txt = text0 || '', room = '', plus = true, mons = '', useBlank = true;
   const nameOf = id => (itemsFor(s).find(i => i.id === id) || {}).name || 'Unknown item';
   const back = () => fixed ? itemSheet(fixed) : closeSheet();
   const build = () => {
@@ -785,6 +792,7 @@ function pasteSheet(fixed, text0) {
       <label>Room / location for names without one (optional)<input id="pr" value="${esc(room)}"></label>
       <div class="two">${monField(mons)}</div>
       <label class="ck"><input type="checkbox" id="pp"${plus ? ' checked' : ''}> Also add each one to the tally</label>
+      ${(() => { const n = [...new Set(ok.map(r => r.item))].reduce((a, k) => a + Math.min(blanksOf(s, k), ok.filter(r => r.item === k).length), 0); return n ? `<label class="ck"><input type="checkbox" id="pb"${useBlank ? ' checked' : ''}> Fill in the ${n} blank one${n === 1 ? '' : 's'} already counted first</label>` : ''; })()}
       <div class="bar"><button class="btn pri" data-s="add"${ok.length ? '' : ' disabled'}>Add ${ok.length} computer${ok.length === 1 ? '' : 's'}</button><button class="btn" data-s="edit">Edit list</button></div>
       <ul class="units">${rows.map(r => `<li><div><b>${esc(r.name)}</b><span>${r.dup ? 'Already logged at this site, will skip' : esc([r.type || 'No type', fixed ? '' : nameOf(r.item), r.room].filter(Boolean).join(' · '))}</span></div></li>`).join('')}</ul>`;
   });
@@ -794,11 +802,11 @@ function pasteSheet(fixed, text0) {
     switch (b.dataset.s) {
       case 'prev': txt = $('#pt').value; build(); return redraw();
       case 'back': return back();
-      case 'edit': mons = monValue(); room = $('#pr').value; plus = $('#pp').checked; rows = null; return redraw();
+      case 'edit': if ($('#pb')) useBlank = $('#pb').checked; mons = monValue(); room = $('#pr').value; plus = $('#pp').checked; rows = null; return redraw();
       case 'add': {
         mons = monValue(); room = $('#pr').value.trim(); plus = $('#pp').checked;
-        const ok = rows.filter(r => !r.dup), t0 = Date.now();
-        mut(s, () => ok.forEach((r, k) => { (s.units[r.item] = s.units[r.item] || []).push({ id: uid() + k, host: r.name, tag: r.name, kind: r.type, room: r.room || room, mons, t: t0 + k }); if (plus) s.counts[r.item] = (s.counts[r.item] || 0) + 1; }), `Added ${ok.length} computer${ok.length === 1 ? '' : 's'}`);
+        const ok = rows.filter(r => !r.dup), t0 = Date.now(), left = {}; if ($('#pb') && $('#pb').checked) for (const r of ok) left[r.item] = blanksOf(s, r.item);
+        mut(s, () => ok.forEach((r, k) => { (s.units[r.item] = s.units[r.item] || []).push({ id: uid() + k, host: r.name, tag: r.name, kind: r.type, room: r.room || room, mons, t: t0 + k }); if (left[r.item] > 0) left[r.item]--; else if (plus) s.counts[r.item] = (s.counts[r.item] || 0) + 1; }), `Added ${ok.length} computer${ok.length === 1 ? '' : 's'}`);
         return back();
       }
     }
@@ -829,7 +837,43 @@ const monToggle = t => { if (t.id === 'u_mon') { $('#u_monbox').hidden = t.value
 const pickList = (list, on, empty) => list.length ? `<div class="picks">${list.map(x => `<label class="ck"><input type="checkbox" data-link="${esc(x.u.id)}"${on(x.u) ? ' checked' : ''}> <span>${esc(x.label)} <small>${esc([x.item, x.u.room, x.u.host && x.u.ip].filter(Boolean).join(' · '))}</small></span></label>`).join('')}</div>` : `<p class="hint" style="margin:2px 0 6px">${empty}</p>`;
 const picked = () => [...panel.querySelectorAll('[data-link]:checked')].map(b => b.dataset.link);
 /* A copy of a unit with its links written out as names, for Excel. */
-const unitOut = (s, u) => ({ ...u, monOut: u.mons == null || u.mons === '' ? '' : +u.mons || 'None', prnOut: printersOf(s, u).join('; '), pcOut: computersOf(s, u).join('; ') });
+const unitOut = (s, u) => ({ ...u, monOut: u.mons == null || u.mons === '' ? '' : +u.mons || 'None', prnOut: printersOf(s, u).join('; '), pcOut: computersOf(s, u).join('; '), perOut: perText(s, u).join('; ') });
+
+/* ---------- peripherals on a computer ---------- */
+const perItems = s => itemsFor(s).filter(i => !isComputer(i) && !isPrinter(i) && !/^monitors?$/i.test(i.name));
+const perList = (s, per) => perItems(s).filter(i => (per || {})[i.id] > 0).map(i => ({ id: i.id, name: i.name, n: per[i.id] }));
+const perText = (s, u) => perList(s, u.per).map(p => p.n + ' × ' + p.name);
+const perClean = per => Object.fromEntries(Object.entries(per || {}).filter(e => e[1] > 0));
+/* Which computers an item is connected to. */
+const perUsers = (s, id) => siteComputers(s).filter(c => ((c.u.per || {})[id] || 0) > 0).map(c => c.label + (c.u.per[id] > 1 ? ' (' + c.u.per[id] + ')' : ''));
+const blanksOf = (s, id) => Math.max(0, (s.counts[id] || 0) - (s.units[id] || []).length);
+const perRow = (i, n) => `<div class="prw" data-per="${esc(i.id)}"><span>${esc(i.name)}</span><button type="button" data-s="pdec" aria-label="One less ${esc(i.name)}">−</button><output>${n || 0}</output><button type="button" class="pl" data-s="pinc" aria-label="One more ${esc(i.name)}">+</button></div>`;
+function perBox(s, per, title, note) {
+  const all = perItems(s), top = all.filter(i => /peripheral/i.test(i.group || '') || per[i.id] > 0).sort((a, b) => (per[b.id] > 0) - (per[a.id] > 0)), rest = all.filter(i => !top.includes(i));
+  return `<h3>${title}</h3><div class="picks" id="perbox" style="max-height:300px;padding:0 6px 0 12px">${top.map(i => perRow(i, per[i.id])).join('') || '<p class="hint">No peripherals on your master list yet.</p>'}</div>
+  ${rest.length ? `<label>Something else<select id="per_more"><option value="">Pick an item to add…</option>${rest.map(i => `<option value="${esc(i.id)}">${esc(i.name)}</option>`).join('')}</select></label>` : ''}
+  <label class="ck"><input type="checkbox" id="per_t" checked> ${note}</label>`;
+}
+/* Handles + and − in the peripherals box. */
+function perClick(b, per) {
+  if (!/^p(inc|dec)$/.test(b.dataset.s)) return false;
+  const r = b.closest('[data-per]'), id = r.dataset.per; per[id] = Math.max(0, (per[id] || 0) + (b.dataset.s === 'pinc' ? 1 : -1)); r.querySelector('output').textContent = per[id]; return true;
+}
+function perPick(s, t, per) {
+  if (t.id !== 'per_more' || !t.value) return;
+  const i = perItems(s).find(x => x.id === t.value); per[i.id] = (per[i.id] || 0) + 1;
+  $('#perbox').insertAdjacentHTML('afterbegin', perRow(i, per[i.id])); t.querySelector(`option[value="${CSS.escape(i.id)}"]`).remove(); t.value = ''; $('#perbox').scrollTop = 0;
+}
+/* Moves the main tally by the difference between two sets of peripherals. Returns what changed, in words. */
+function perTally(s, was, now) {
+  const out = [];
+  for (const id of new Set([...Object.keys(was || {}), ...Object.keys(now || {})])) {
+    const i = perItems(s).find(x => x.id === id), d = ((now || {})[id] || 0) - ((was || {})[id] || 0); if (!d || !i) continue;
+    const c = Math.max(0, (s.counts[id] || 0) + d); if (c) s.counts[id] = c; else delete s.counts[id];
+    out.push((d > 0 ? '+' : '−') + Math.abs(d) + ' ' + i.name);
+  }
+  return out.join(', ');
+}
 
 /* ---------- device info: brand, model and details that fit the device ---------- */
 const DETAILS = [
@@ -910,41 +954,47 @@ function ownBox(s, id, b) {
 function bulkSheet(id) {
   const s = fix(sites[cur]), i = itemsFor(s).find(x => x.id === id), list = s.units[id] || [], on = new Set(list.filter(u => !u.model).map(u => u.id));
   if (!on.size) list.forEach(u => on.add(u.id));
+  const pc = isComputer(i), per = {};
   const btn = () => { const b = panel.querySelector('[data-s=apply]'); b.textContent = `Fill in ${on.size} unit${on.size === 1 ? '' : 's'}`; b.disabled = !on.size; };
   openSheet(() => {
-    panel.innerHTML = head('Fill in ' + i.name) + `<p class="hint" style="margin-top:0">Whatever you type goes on every ticked unit. Boxes left blank don't change anything.</p>
+    panel.innerHTML = head('Fill in ' + i.name) + `<p class="hint" style="margin-top:0">Whatever you type goes on every ticked unit. Boxes left blank don't change anything.${pc ? ' For peripherals, set how many each computer has.' : ''}</p>
     <div class="two">${brandModel(i, {})}</div>${moreInfo({ ...i, fields: [] }, {}, [{ cf: Object.fromEntries(ownFields(i, list).map(f => [f, 1])) }]).replace(/<label>Add your own[\s\S]*?<\/label>/, '').replace('<details class="more"', '<details open class="more"')}
+    ${pc ? perBox(s, per, 'Peripherals on each one', 'Update the main tally too (untick if they’re already counted)') : ''}
     <div class="bar"><button class="btn" data-s="all">Tick all</button><button class="btn" data-s="none">Untick all</button></div>
     <div class="picks" style="max-height:300px">${list.map(u => `<label class="ck"><input type="checkbox" data-b="${esc(u.id)}"${on.has(u.id) ? ' checked' : ''}> <span>${esc(u.host || u.tag || u.sn || 'Unit')} <small>${esc([makeOf(u), u.room].filter(Boolean).join(' · ') || 'no model yet')}</small></span></label>`).join('')}</div>
     <div class="bar"><button class="btn pri" data-s="apply"></button><button class="btn" data-s="back">Back</button></div>`;
     btn();
   });
-  panel.onchange = e => { const t = e.target; fillBrand(i, t); if (t.dataset.b) { t.checked ? on.add(t.dataset.b) : on.delete(t.dataset.b); btn(); } };
+  panel.onchange = e => { const t = e.target; fillBrand(i, t); perPick(s, t, per); if (t.dataset.b) { t.checked ? on.add(t.dataset.b) : on.delete(t.dataset.b); btn(); } };
   panel.onclick = e => {
     const b = e.target.closest('[data-s]'); if (!b) return;
+    if (perClick(b, per)) return;
     if (b.dataset.s === 'back') return itemSheet(id);
     if (b.dataset.s === 'all' || b.dataset.s === 'none') { panel.querySelectorAll('[data-b]').forEach(x => { x.checked = b.dataset.s === 'all'; x.checked ? on.add(x.dataset.b) : on.delete(x.dataset.b); }); return btn(); }
-    const r = readInfo(i), { cf, ...top } = r, set = Object.entries(top).filter(x => x[1]);
-    if (!set.length && !Object.keys(cf).length) return toast('Type a brand, model or other info first');
-    mut(s, () => { for (const u of s.units[id]) if (on.has(u.id)) { for (const [k, v] of set) u[k] = v; if (Object.keys(cf).length) u.cf = { ...(u.cf || {}), ...cf }; } }, `Filled in ${on.size} unit${on.size === 1 ? '' : 's'}`);
+    const r = readInfo(i), { cf, ...top } = r, set = Object.entries(top).filter(x => x[1]), add = perClean(per), tally = pc && $('#per_t').checked;
+    if (!set.length && !Object.keys(cf).length && !Object.keys(add).length) return toast('Type a brand, model or other info first');
+    mut(s, () => { for (const u of s.units[id]) if (on.has(u.id)) { for (const [k, v] of set) u[k] = v; if (Object.keys(cf).length) u.cf = { ...(u.cf || {}), ...cf }; if (Object.keys(add).length) { const now = { ...(u.per || {}), ...add }; if (tally) perTally(s, u.per, now); u.per = now; } } }, `Filled in ${on.size} unit${on.size === 1 ? '' : 's'}`);
     itemSheet(id);
   };
 }
 
 function itemSheet(id) {
-  const s = fix(sites[cur]); let editing = null;
+  const s = fix(sites[cur]); let editing = null, per = {}, perFor = null, allBlank = false;
   const it = () => itemsFor(s).find(i => i.id === id);
   if (!it()) return;
   openSheet(() => {
     const i = it(); if (!i) return closeSheet();
     const pc = isComputer(i), cr = isCardReader(i), pr = !pc && isPrinter(i);
-    const c = s.counts[id] || 0, t = s.targets[id] ?? '', u = s.units[id] || [], ed = editing && u.find(x => x.id === editing) || {};
+    const c = s.counts[id] || 0, t = s.targets[id] ?? '', u = s.units[id] || [], ed = editing && u.find(x => x.id === editing) || {}, filling = editing === 'blank', blanks = blanksOf(s, id), using = perUsers(s, id);
+    if (perFor !== (editing || 'new')) { perFor = editing || 'new'; per = { ...(ed.per || {}) }; }
     panel.innerHTML = head(i.name) + `<div class="big"><button data-s="dec" aria-label="Remove one">−</button><output>${c}</output><button data-s="inc" class="pl" aria-label="Add one">+</button></div>
+    ${blanks && !editing ? `<ul class="units blanks">${Array.from({ length: allBlank ? blanks : Math.min(3, blanks) }, (_, n) => `<li><div><b>Blank ${n + 1}</b><span>Counted, no info yet</span></div><button data-s="fill">Fill in</button><button data-s="unblank" aria-label="Remove this blank one">✕</button></li>`).join('')}${blanks > 3 ? `<li><button data-s="allblank" style="flex:1">${allBlank ? 'Show fewer' : `Show ${blanks - 3} more blank`}</button></li>` : ''}</ul>` : ''}
+    ${using.length ? `<p class="hint" style="margin-top:0">Connected to: ${esc(using.join(', '))}</p>` : ''}
     <div class="two"><label>Exact count<input id="i_c" type="number" inputmode="numeric" min="0" value="${c}"></label><label>Target / expected<input id="i_t" type="number" inputmode="numeric" min="0" value="${esc(t)}" placeholder="Optional"></label></div>
     <label>Notes for this item at this site<textarea id="i_n" rows="2" placeholder="e.g. 3 in storage, 2 need new power bricks">${esc(s.inotes[id])}</textarea></label>
     ${pc && !editing ? `<h3>Paste computer names</h3><p class="hint" style="margin:2px 0 6px">Paste a list like S263311301, E263311301. Each becomes a unit with that name as its computer name and asset tag; E is clinical, S is business, BCA is BCA (change rules on the Master list screen).</p>
     <textarea id="i_paste" rows="4" placeholder="S263311301&#10;E263311301" autocapitalize="characters"></textarea><button class="btn pri" data-s="paste" style="width:100%;margin-top:8px">Preview names</button>` : ''}
-    <h3>${editing ? 'Edit unit' : pc ? 'Or log one computer' : 'Log a unit'}</h3>
+    <h3 id="u_head">${filling ? 'Fill in a blank one' : editing ? 'Edit unit' : pc ? 'Or log one computer' : 'Log a unit'}</h3>
     <form id="uf"><div class="two">
     ${pc ? `<label>Computer name / asset tag<input id="u_host" value="${esc(ed.host)}" autocomplete="off" autocapitalize="characters" placeholder="e.g. E263311301"></label><label>Asset tag, if different<input id="u_tag" value="${esc(ed.tag && ed.tag !== ed.host ? ed.tag : '')}" autocomplete="off" autocapitalize="characters"></label>`
         : pr ? `<label>Printer name<input id="u_host" value="${esc(ed.host)}" autocomplete="off" autocapitalize="characters" placeholder="e.g. print queue name"></label><label>IP address<input id="u_ip" value="${esc(ed.ip)}" autocomplete="off" inputmode="decimal" placeholder="e.g. 10.20.30.40"></label><label>Asset tag<input id="u_tag" value="${esc(ed.tag)}" autocomplete="off"></label>`
@@ -953,51 +1003,57 @@ function itemSheet(id) {
     <label>Room / location<input id="u_room" value="${esc(ed.room)}"></label><label>Port / connected to<input id="u_port" value="${esc(ed.port)}" placeholder="e.g. 3A-12, switch port, dock"></label>
     <label>Serial number<input id="u_sn" value="${esc(ed.sn)}" autocomplete="off" autocapitalize="characters"></label><label>MAC address<input id="u_mac" value="${esc(ed.mac)}" autocomplete="off" autocapitalize="characters" placeholder="e.g. 00:1A:2B:3C:4D:5E"></label>
     ${cr ? `<label>Terminal ID (TID)<input id="u_tid" value="${esc(ed.tid)}" autocomplete="off" autocapitalize="characters"></label>` : ''}<label>Type<input id="u_kind" value="${esc(ed.kind)}" list="kinds" placeholder="e.g. Clinical"></label></div>
-    ${pc ? `<div class="two">${monField(ed.mons)}</div><h3>Printers this computer uses</h3>${pickList(sitePrinters(s), x => (ed.printers || []).includes(x.id), 'No printers logged at this site yet. Log one under a printer item and it shows up here to tick.')}<label>Other printer (not logged)<input id="u_prn" value="${esc(ed.prnOther)}" autocomplete="off" placeholder="Printer name"></label><div id="u_defbox"></div>` : ''}
+    ${pc ? `<div class="two">${monField(ed.mons)}</div><h3>Printers this computer uses</h3>${pickList(sitePrinters(s), x => (ed.printers || []).includes(x.id), 'No printers logged at this site yet. Log one under a printer item and it shows up here to tick.')}<label>Other printer (not logged)<input id="u_prn" value="${esc(ed.prnOther)}" autocomplete="off" placeholder="Printer name"></label><div id="u_defbox"></div>${perBox(s, per, 'Peripherals on this computer', 'Update the main tally too (untick if they’re already counted)')}` : ''}
     ${pr ? `<h3>Computers that use this printer</h3>${pickList(siteComputers(s), x => !!editing && (x.printers || []).includes(editing), 'No computers logged at this site yet.')}` : ''}
     ${moreInfo(i, ed, u)}
     <label>Unit note<input id="u_note" value="${esc(ed.note)}" placeholder="Condition, model, who uses it…"></label>
     <datalist id="kinds">${[...new Set(rules().map(r => r.type).filter(Boolean))].map(k => `<option value="${esc(k)}">`).join('')}</datalist>
-    ${!editing && !pc && !pr ? '<label>How many exactly like this?<input id="u_qty" type="number" inputmode="numeric" min="1" max="200" value="1"></label>' : ''}
+    ${(!editing || filling) && !pc && !pr ? '<label>How many exactly like this?<input id="u_qty" type="number" inputmode="numeric" min="1" max="200" value="1"></label>' : ''}
     ${editing ? '' : '<label class="ck"><input type="checkbox" id="u_plus" checked> Also add to the tally</label>'}
     <div class="bar"><button class="btn pri">${editing ? 'Save unit' : 'Log unit'}</button>${editing ? '<button type="button" class="btn" data-s="ucancel">Cancel</button>' : ''}</div></form>
     ${u.length && !editing ? `<button class="btn" data-s="bulk" style="width:100%">Fill in brand, model and info on several</button>` : ''}
-    <ul class="units">${u.slice().reverse().map(x => `<li data-u="${esc(x.id)}"><div><b>${esc(x.host || x.tag || x.sn || makeOf(x) || 'Unit')}</b><span>${[x.kind, (x.host || x.tag || x.sn) && makeOf(x), x.tag && x.tag !== x.host && 'Tag ' + x.tag, x.sn && 'SN ' + x.sn, x.ip && 'IP ' + x.ip, x.mac && 'MAC ' + x.mac, x.tid && 'TID ' + x.tid, x.room, x.port && 'Port ' + x.port, pc && monText(x.mons), pc && printersOf(s, x).length && 'Prints to ' + printersOf(s, x).join(', '), pr && computersOf(s, x).length && 'Used by ' + computersOf(s, x).join(', '), ...detailText(i, x), x.note].filter(Boolean).map(esc).join(' · ') || 'No details'}</span></div><button data-s="uedit">Edit</button><button data-s="udel" aria-label="Delete unit">✕</button></li>`).join('')}</ul>
+    <ul class="units">${u.slice().reverse().map(x => `<li data-u="${esc(x.id)}"><div><b>${esc(x.host || x.tag || x.sn || makeOf(x) || 'Unit')}</b><span>${[x.kind, (x.host || x.tag || x.sn) && makeOf(x), x.tag && x.tag !== x.host && 'Tag ' + x.tag, x.sn && 'SN ' + x.sn, x.ip && 'IP ' + x.ip, x.mac && 'MAC ' + x.mac, x.tid && 'TID ' + x.tid, x.room, x.port && 'Port ' + x.port, pc && monText(x.mons), ...(pc ? perText(s, x) : []), pc && printersOf(s, x).length && 'Prints to ' + printersOf(s, x).join(', '), pr && computersOf(s, x).length && 'Used by ' + computersOf(s, x).join(', '), ...detailText(i, x), x.note].filter(Boolean).map(esc).join(' · ') || 'No details'}</span></div><button data-s="uedit">Edit</button><button data-s="udel" aria-label="Delete unit">✕</button></li>`).join('')}</ul>
     ${i.x ? `<h3>Extra item</h3><label>Name<input id="x_n" value="${esc(i.name)}"></label><div class="bar"><button class="btn" data-s="promote">Move to master list</button><button class="btn" data-s="xdel" style="color:var(--ac)">Remove from this site</button></div>` : ''}`;
     if (pc) { drawDefault(s, ed.defPrn || ''); $('#u_prn').oninput = () => drawDefault(s); }
     $('#uf').onsubmit = e => {
       e.preventDefault(); const v = k => $('#u_' + k).value.trim();
       const rec = { tag: v('tag'), sn: v('sn'), host: v('host'), room: v('room'), port: v('port'), note: v('note'), kind: v('kind'), mac: v('mac').toUpperCase(), ...(cr ? { tid: v('tid') } : {}), ...(pr ? { ip: v('ip').replace(/\s+/g, '') } : {}) };
       if (pc) { rec.host = rec.host.toUpperCase(); rec.tag = (rec.tag || rec.host).toUpperCase(); if (!rec.host) rec.host = rec.tag; if (!rec.kind && rec.host) rec.kind = classify(rec.host).type; }
-      const links = picked(); Object.assign(rec, readInfo(i));
+      const links = picked(); Object.assign(rec, readInfo(i)); let moved = '';
+      if (pc) rec.per = perClean(per);
+      const tally = was => { if (pc && $('#per_t').checked) moved = perTally(s, was, rec.per); };
       if (pc) Object.assign(rec, { mons: monValue(), prnOther: $('#u_prn').value.trim(), printers: links, defPrn: $('#u_def') ? $('#u_def').value : '' });
       const link = uidNow => { if (pr) for (const { u: c } of siteComputers(s)) { const has = (c.printers || []).includes(uidNow), want = links.includes(c.id); if (want && !has) c.printers = [...(c.printers || []), uidNow]; if (!want && has) { c.printers = c.printers.filter(x => x !== uidNow); if (c.defPrn === uidNow) c.defPrn = ''; } } };
       if (!Object.entries(rec).some(([k, v]) => v && typeof v === 'object' ? Object.values(v).some(Boolean) : v || v === 0)) return $('#u_' + (pc || pr ? 'host' : 'tag')).focus();
-      if (editing) { mut(s, () => { Object.assign(s.units[id].find(x => x.id === editing), rec); link(editing); }); editing = null; redraw(); }
+      if (editing && !filling) { mut(s, () => { const x = s.units[id].find(x => x.id === editing); tally(x.per); Object.assign(x, rec); link(editing); }); if (moved) toast('Saved. Tally: ' + moved, true); editing = null; redraw(); }
       else {
         const qty = $('#u_qty') ? Math.min(200, Math.max(1, parseInt($('#u_qty').value) || 1)) : 1;
         if (qty > 1 && (rec.host || rec.tag || rec.sn || rec.mac)) return toast('A name, tag, serial or MAC belongs to one device. Clear it, or set how many to 1.');
-        const plus = $('#u_plus').checked, nid = uid(); mut(s, () => { for (let n = 1; n < qty; n++) (s.units[id] = s.units[id] || []).push({ id: uid() + n, ...clone(rec), t: Date.now() }); (s.units[id] = s.units[id] || []).push({ id: nid, ...rec, t: Date.now() }); link(nid); if (plus) s.counts[id] = (s.counts[id] || 0) + qty; }, (qty > 1 ? qty + ' units logged' : 'Unit logged') + (plus ? ', tally +' + qty : '')); redraw(); $('#u_' + (pc || pr ? 'host' : 'tag')).focus(); }
+        const plus = !filling && $('#u_plus').checked, nid = uid(); mut(s, () => { for (let n = 1; n < qty; n++) (s.units[id] = s.units[id] || []).push({ id: uid() + n, ...clone(rec), t: Date.now() }); (s.units[id] = s.units[id] || []).push({ id: nid, ...rec, t: Date.now() }); link(nid); tally({}); if (filling) s.counts[id] = Math.max(s.counts[id] || 0, s.units[id].length); if (plus) s.counts[id] = (s.counts[id] || 0) + qty; }); toast((filling ? 'Filled in' : qty > 1 ? qty + ' units logged' : 'Unit logged') + (plus ? ', tally +' + qty : '') + (moved ? '. Tally: ' + moved : ''), true); per = {}; perFor = null; const wasFilling = filling; editing = null; redraw(); if (wasFilling) { panel.scrollTop = 0; return; } $('#u_' + (pc || pr ? 'host' : 'tag')).focus(); }
     };
   });
   panel.onclick = e => {
     const b = e.target.closest('[data-s]'); if (!b) return; const li = b.closest('[data-u]'), uu = li && li.dataset.u;
     switch (b.dataset.s) {
       case 'inc': mut(s, () => s.counts[id] = (s.counts[id] || 0) + 1); return redrawKeep(s);
+      case 'pinc': case 'pdec': return perClick(b, per);
+      case 'fill': editing = 'blank'; redraw(); $('#u_head').scrollIntoView(); return panel.querySelector('#uf input').focus({ preventScroll: true });
+      case 'unblank': mut(s, () => { s.counts[id]--; if (!s.counts[id]) delete s.counts[id]; }, 'Removed one from the tally'); return redrawKeep(s);
+      case 'allblank': allBlank = !allBlank; return redrawKeep(s);
       case 'bulk': return bulkSheet(id);
       case 'nfadd': case 'nfdel': return ownBox(s, id, b);
       case 'dec': if (s.counts[id]) mut(s, () => { s.counts[id]--; if (!s.counts[id]) delete s.counts[id]; }); return redrawKeep(s);
       case 'paste': { const t = $('#i_paste').value; if (!t.trim()) return $('#i_paste').focus(); return pasteSheet(id, t); }
       case 'uedit': editing = uu; redraw(); return panel.querySelector('#uf input').focus();
       case 'ucancel': editing = null; return redraw();
-      case 'udel': mut(s, () => s.units[id] = s.units[id].filter(x => x.id !== uu), 'Unit removed (tally unchanged)'); return redraw();
+      case 'udel': mut(s, () => s.units[id] = s.units[id].filter(x => x.id !== uu), 'Info removed. It’s still counted, as a blank line.'); return redraw();
       case 'promote': { const i = it(); mut(s, () => s.extra = s.extra.filter(x => x.id !== id)); master.items.push({ id, name: i.name, group: 'Other' }); persist('master'); toast(`“${i.name}” is now on the master list`); return closeSheet(); }
       case 'xdel': { const i = it(); mut(s, () => { s.extra = s.extra.filter(x => x.id !== id); delete s.counts[id]; delete s.units[id]; delete s.targets[id]; delete s.inotes[id]; }, `Removed “${i.name}”`); return closeSheet(); }
     }
   };
   panel.onchange = e => {
     const t = e.target;
-    monToggle(t); fillBrand(it() || {}, t);
+    monToggle(t); fillBrand(it() || {}, t); perPick(s, t, per);
     if (t.dataset.link) drawDefault(s);
     if (t.id === 'i_c') { const n = Math.max(0, parseInt(t.value) || 0); mut(s, () => { if (n) s.counts[id] = n; else delete s.counts[id]; }); redrawKeep(s); }
     if (t.id === 'i_t') { const n = parseInt(t.value); mut(s, () => { if (n > 0) s.targets[id] = n; else delete s.targets[id]; }); }
@@ -1255,7 +1311,7 @@ function exportSheet(ids) {
   };
 }
 
-const UNIT_COLS = [['Type', 'kind'], ['Computer name', 'host'], ['Brand', 'brand'], ['Model', 'model'], ['Asset tag', 'tag'], ['Serial', 'sn'], ['Room / location', 'room'], ['Port / connected to', 'port'], ['IP address', 'ip'], ['MAC address', 'mac'], ['Terminal ID', 'tid'], ['Monitors', 'monOut'], ['Connected printers', 'prnOut'], ['Connected computers', 'pcOut'], ['Operating system', 'os'], ['Memory', 'ram'], ['Storage', 'disk'], ['Screen size', 'size'], ['Connection', 'conn'], ['Toner / label type', 'supply'], ['Battery date', 'batt'], ['Condition', 'cond'], ['Note', 'note']];
+const UNIT_COLS = [['Type', 'kind'], ['Computer name', 'host'], ['Brand', 'brand'], ['Model', 'model'], ['Asset tag', 'tag'], ['Serial', 'sn'], ['Room / location', 'room'], ['Port / connected to', 'port'], ['IP address', 'ip'], ['MAC address', 'mac'], ['Terminal ID', 'tid'], ['Monitors', 'monOut'], ['Connected printers', 'prnOut'], ['Connected computers', 'pcOut'], ['Peripherals', 'perOut'], ['Operating system', 'os'], ['Memory', 'ram'], ['Storage', 'disk'], ['Screen size', 'size'], ['Connection', 'conn'], ['Toner / label type', 'supply'], ['Battery date', 'batt'], ['Condition', 'cond'], ['Note', 'note']];
 const RESERVED = new Set([...UNIT_COLS.map(c => c[0].toLowerCase()), 'site', 'item', 'logged', 'printer name', 'device name', 'count', 'group']);
 const SITE_COLS = [['Department / area', 'place'], ['Address', 'addr'], ['City', 'city'], ['County', 'county'], ['State', 'state'], ['ZIP', 'zip'], ['Phone', 'phone'], ['Ticket / project', 'ticket'], ['Contact', 'contact'], ['Date', 'date'], ['Notes', 'notes']];
 /* Unit rows as a table, leaving out columns nobody filled in. */
