@@ -151,7 +151,7 @@ function readExcel(buf) {
   const str = v => v == null ? '' : String(v).trim(), items = new Map();
   const itemId = (name, group) => { const k = name.toLowerCase(); if (!items.has(k)) { const m = findMaster(name), it = { id: m ? m.id : uid() + items.size, name, group: group || 'Other' }; items.set(k, it); if (!m) out.master.items.push(it); } return items.get(k).id; };
   const META = { 'department / area': 'place', address: 'addr', city: 'city', county: 'county', state: 'state', zip: 'zip', phone: 'phone', 'ticket / project': 'ticket', contact: 'contact', date: 'date', notes: 'notes' };
-  const COL = { 'asset tag': 'tag', serial: 'sn', 'computer name': 'host', 'printer name': 'host', 'device name': 'host', 'ip address': 'ip', 'room / location': 'room', 'port / connected to': 'port', 'mac address': 'mac', 'terminal id': 'tid', note: 'note', type: 'kind' };
+  const COL = { 'asset tag': 'tag', serial: 'sn', 'computer name': 'host', 'printer name': 'host', 'device name': 'host', 'ip address': 'ip', monitors: 'monOut', 'connected printers': 'prnOut', 'room / location': 'room', 'port / connected to': 'port', 'mac address': 'mac', 'terminal id': 'tid', note: 'note', type: 'kind' };
   for (const sn of wb.SheetNames) {
     const rows = XLSX.utils.sheet_to_json(wb.Sheets[sn], { header: 1, raw: true, defval: '' }).map(r => r.map(str));
     if (!rows.length || rows[0][0] !== 'Site' || !rows[0][1] || (rows[1] || [])[0] !== 'Department / area') continue;
@@ -201,6 +201,16 @@ function readExcel(buf) {
     }
   }
   if (bySite.size) for (const rows of sheets) if (rows.length && rows[0][0] === 'Site' && rows[0][1] === 'Department / area') for (const r of rows.slice(1)) { const s = bySite.get(r[0]); if (s) rows[0].forEach((h, k) => { const f = META[h.toLowerCase()]; if (f) s[f] = r[k]; else if (h === 'Status') s.done = r[k] === 'Done'; }); }
+  // Turn "Monitors" and "Connected printers" text back into data and links
+  for (const s of Object.values(out.sites)) {
+    const names = new Map(); for (const i of items.values()) if (isPrinter(i)) for (const u of s.units[i.id] || []) names.set(unitLabel(u, i.name).toLowerCase(), u.id);
+    for (const x of s.extra) if (isPrinter(x)) for (const u of s.units[x.id] || []) names.set(unitLabel(u, x.name).toLowerCase(), u.id);
+    for (const u of Object.values(s.units).flat()) {
+      if (u.monOut) u.mons = u.monOut === 'None' ? 0 : parseInt(u.monOut) || '';
+      if (u.prnOut) { const l = u.prnOut.split(';').map(x => x.trim()).filter(Boolean); u.printers = l.map(n => names.get(n.toLowerCase())).filter(Boolean); u.prnOther = l.filter(n => !names.has(n.toLowerCase())).join('; '); }
+      delete u.monOut; delete u.prnOut;
+    }
+  }
   return Object.keys(out.sites).length ? { data: out, cut: false, excel: true } : null;
 }
 /* Reads a backup. If it was cut off part-way, keeps everything up to the last complete entry. */
@@ -228,8 +238,14 @@ function fillIn(old, s) {
   const xm = {};
   for (const x of s.extra) { const y = old.extra.find(y => y.id !== x.id && String(y.name).toLowerCase() === String(x.name).toLowerCase()); if (y) xm[x.id] = y.id; }
   remap(s, xm); s.extra = s.extra.filter(x => !xm[x.id]);
-  const known = new Set(Object.values(old.units).flat().flatMap(u => [u.id, u.host, u.tag, u.sn].filter(Boolean)));
-  for (const [k, list] of Object.entries(s.units)) for (const u of list || []) if (u && u.id && !known.has(u.id) && ![u.host, u.tag, u.sn].some(v => v && known.has(v))) { (old.units[k] = old.units[k] || []).push(u); unitsN++; }
+  const known = new Map(); for (const u of Object.values(old.units).flat()) for (const v of [u.id, u.host, u.tag, u.sn]) if (v && !known.has(v)) known.set(v, u.id);
+  const moved = {}, fresh = [];
+  for (const [k, list] of Object.entries(s.units)) for (const u of list || []) if (u && u.id) {
+    const key = [u.id, u.host, u.tag, u.sn].find(v => v && known.has(v));
+    if (key) { moved[u.id] = known.get(key); continue; }
+    (old.units[k] = old.units[k] || []).push(u); fresh.push(u); unitsN++;
+  }
+  for (const u of fresh) if (u.printers) u.printers = u.printers.map(x => moved[x] || x);
   for (const f of ['counts', 'targets', 'inotes']) for (const [k, v] of Object.entries(s[f])) if (old[f][k] == null) old[f][k] = v;
   for (const x of s.extra) if (!old.extra.some(y => y.id === x.id)) old.extra.push(x);
   for (const [k, v] of Object.entries(s)) if (old[k] == null || old[k] === '') old[k] = v;
@@ -727,7 +743,7 @@ function parseNames(text) {
 }
 
 function pasteSheet(fixed, text0) {
-  const s = fix(sites[cur]); let rows = null, txt = text0 || '', room = '', plus = true;
+  const s = fix(sites[cur]); let rows = null, txt = text0 || '', room = '', plus = true, mons = '';
   const nameOf = id => (itemsFor(s).find(i => i.id === id) || {}).name || 'Unknown item';
   const back = () => fixed ? itemSheet(fixed) : closeSheet();
   const build = () => {
@@ -754,26 +770,43 @@ function pasteSheet(fixed, text0) {
     for (const r of ok) { const k = (r.type || 'No type') + (fixed ? '' : ' → ' + nameOf(r.item)); by[k] = (by[k] || 0) + 1; }
     panel.innerHTML = head(fixed ? 'Add to ' + nameOf(fixed) : 'Check before adding') + `<div class="sum" style="grid-template-columns:repeat(auto-fit,minmax(110px,1fr))">${Object.entries(by).map(([k, n]) => `<div><b>${n}</b><span>${esc(k)}</span></div>`).join('') || '<div><b>0</b><span>new names</span></div>'}</div>
       <label>Room / location for names without one (optional)<input id="pr" value="${esc(room)}"></label>
+      <div class="two">${monField(mons)}</div>
       <label class="ck"><input type="checkbox" id="pp"${plus ? ' checked' : ''}> Also add each one to the tally</label>
       <div class="bar"><button class="btn pri" data-s="add"${ok.length ? '' : ' disabled'}>Add ${ok.length} computer${ok.length === 1 ? '' : 's'}</button><button class="btn" data-s="edit">Edit list</button></div>
       <ul class="units">${rows.map(r => `<li><div><b>${esc(r.name)}</b><span>${r.dup ? 'Already logged at this site, will skip' : esc([r.type || 'No type', fixed ? '' : nameOf(r.item), r.room].filter(Boolean).join(' · '))}</span></div></li>`).join('')}</ul>`;
   });
-  panel.onchange = null;
+  panel.onchange = e => monToggle(e.target);
   panel.onclick = e => {
     const b = e.target.closest('[data-s]'); if (!b) return;
     switch (b.dataset.s) {
       case 'prev': txt = $('#pt').value; build(); return redraw();
       case 'back': return back();
-      case 'edit': room = $('#pr').value; plus = $('#pp').checked; rows = null; return redraw();
+      case 'edit': mons = monValue(); room = $('#pr').value; plus = $('#pp').checked; rows = null; return redraw();
       case 'add': {
-        room = $('#pr').value.trim(); plus = $('#pp').checked;
+        mons = monValue(); room = $('#pr').value.trim(); plus = $('#pp').checked;
         const ok = rows.filter(r => !r.dup), t0 = Date.now();
-        mut(s, () => ok.forEach((r, k) => { (s.units[r.item] = s.units[r.item] || []).push({ id: uid() + k, host: r.name, tag: r.name, kind: r.type, room: r.room || room, t: t0 + k }); if (plus) s.counts[r.item] = (s.counts[r.item] || 0) + 1; }), `Added ${ok.length} computer${ok.length === 1 ? '' : 's'}`);
+        mut(s, () => ok.forEach((r, k) => { (s.units[r.item] = s.units[r.item] || []).push({ id: uid() + k, host: r.name, tag: r.name, kind: r.type, room: r.room || room, mons, t: t0 + k }); if (plus) s.counts[r.item] = (s.counts[r.item] || 0) + 1; }), `Added ${ok.length} computer${ok.length === 1 ? '' : 's'}`);
         return back();
       }
     }
   };
 }
+
+/* ---------- monitors per computer, and which printers a computer uses ---------- */
+const unitLabel = (u, name) => u.host || u.ip || u.tag || u.sn || name || 'Unit';
+const unitsWhere = (s, test) => itemsFor(s).filter(test).flatMap(i => (s.units[i.id] || []).map(u => ({ u, item: i.name, label: unitLabel(u, i.name) })));
+const sitePrinters = s => unitsWhere(s, i => !isComputer(i) && isPrinter(i));
+const siteComputers = s => unitsWhere(s, isComputer);
+const printersOf = (s, u) => [...sitePrinters(s).filter(p => (u.printers || []).includes(p.u.id)).map(p => p.label), ...(u.prnOther ? [u.prnOther] : [])];
+const computersOf = (s, u) => siteComputers(s).filter(c => (c.u.printers || []).includes(u.id)).map(c => c.label);
+const monText = n => n == null || n === '' ? '' : +n === 0 ? 'No monitor' : +n === 1 ? 'Single monitor' : +n === 2 ? 'Dual monitors' : +n === 3 ? 'Triple monitors' : n + ' monitors';
+const monField = v => { const more = v != null && v !== '' && +v > 3; return `<label>Monitors<select id="u_mon">${[['', 'Not set'], ['0', 'None'], ['1', 'Single (1)'], ['2', 'Dual (2)'], ['3', 'Triple (3)'], ['more', 'More than 3…']].map(([k, l]) => `<option value="${k}"${(more ? 'more' : String(v ?? '')) === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label><label id="u_monbox"${more ? '' : ' hidden'}>How many monitors?<input id="u_monn" type="number" inputmode="numeric" min="4" value="${more ? +v : ''}" placeholder="e.g. 4"></label>`; };
+const monValue = () => { const v = $('#u_mon').value; return v === '' ? '' : v === 'more' ? (parseInt($('#u_monn').value) || '') : +v; };
+const monToggle = t => { if (t.id === 'u_mon') { $('#u_monbox').hidden = t.value !== 'more'; if (t.value === 'more') $('#u_monn').focus(); } };
+const pickList = (list, on, empty) => list.length ? `<div class="picks">${list.map(x => `<label class="ck"><input type="checkbox" data-link="${esc(x.u.id)}"${on(x.u) ? ' checked' : ''}> <span>${esc(x.label)} <small>${esc([x.item, x.u.room, x.u.host && x.u.ip].filter(Boolean).join(' · '))}</small></span></label>`).join('')}</div>` : `<p class="hint" style="margin:2px 0 6px">${empty}</p>`;
+const picked = () => [...panel.querySelectorAll('[data-link]:checked')].map(b => b.dataset.link);
+/* A copy of a unit with its links written out as names, for Excel. */
+const unitOut = (s, u) => ({ ...u, monOut: u.mons == null || u.mons === '' ? '' : +u.mons || 'None', prnOut: printersOf(s, u).join('; '), pcOut: computersOf(s, u).join('; ') });
 
 function itemSheet(id) {
   const s = fix(sites[cur]); let editing = null;
@@ -796,19 +829,24 @@ function itemSheet(id) {
     <label>Room / location<input id="u_room" value="${esc(ed.room)}"></label><label>Port / connected to<input id="u_port" value="${esc(ed.port)}" placeholder="e.g. 3A-12, switch port, dock"></label>
     <label>Serial number<input id="u_sn" value="${esc(ed.sn)}" autocomplete="off" autocapitalize="characters"></label><label>MAC address<input id="u_mac" value="${esc(ed.mac)}" autocomplete="off" autocapitalize="characters" placeholder="e.g. 00:1A:2B:3C:4D:5E"></label>
     ${cr ? `<label>Terminal ID (TID)<input id="u_tid" value="${esc(ed.tid)}" autocomplete="off" autocapitalize="characters"></label>` : ''}<label>Type<input id="u_kind" value="${esc(ed.kind)}" list="kinds" placeholder="e.g. Clinical"></label></div>
+    ${pc ? `<div class="two">${monField(ed.mons)}</div><h3>Printers this computer uses</h3>${pickList(sitePrinters(s), x => (ed.printers || []).includes(x.id), 'No printers logged at this site yet. Log one under a printer item and it shows up here to tick.')}<label>Other printer (not logged)<input id="u_prn" value="${esc(ed.prnOther)}" autocomplete="off" placeholder="Printer name"></label>` : ''}
+    ${pr ? `<h3>Computers that use this printer</h3>${pickList(siteComputers(s), x => !!editing && (x.printers || []).includes(editing), 'No computers logged at this site yet.')}` : ''}
     <label>Unit note<input id="u_note" value="${esc(ed.note)}" placeholder="Condition, model, who uses it…"></label>
     <datalist id="kinds">${[...new Set(rules().map(r => r.type).filter(Boolean))].map(k => `<option value="${esc(k)}">`).join('')}</datalist>
     ${editing ? '' : '<label class="ck"><input type="checkbox" id="u_plus" checked> Also add 1 to the tally</label>'}
     <div class="bar"><button class="btn pri">${editing ? 'Save unit' : 'Log unit'}</button>${editing ? '<button type="button" class="btn" data-s="ucancel">Cancel</button>' : ''}</div></form>
-    <ul class="units">${u.slice().reverse().map(x => `<li data-u="${esc(x.id)}"><div><b>${esc(x.host || x.tag || x.sn || 'Unit')}</b><span>${[x.kind, x.tag && x.tag !== x.host && 'Tag ' + x.tag, x.sn && 'SN ' + x.sn, x.ip && 'IP ' + x.ip, x.mac && 'MAC ' + x.mac, x.tid && 'TID ' + x.tid, x.room, x.port && 'Port ' + x.port, x.note].filter(Boolean).map(esc).join(' · ') || 'No details'}</span></div><button data-s="uedit">Edit</button><button data-s="udel" aria-label="Delete unit">✕</button></li>`).join('')}</ul>
+    <ul class="units">${u.slice().reverse().map(x => `<li data-u="${esc(x.id)}"><div><b>${esc(x.host || x.tag || x.sn || 'Unit')}</b><span>${[x.kind, x.tag && x.tag !== x.host && 'Tag ' + x.tag, x.sn && 'SN ' + x.sn, x.ip && 'IP ' + x.ip, x.mac && 'MAC ' + x.mac, x.tid && 'TID ' + x.tid, x.room, x.port && 'Port ' + x.port, pc && monText(x.mons), pc && printersOf(s, x).length && 'Prints to ' + printersOf(s, x).join(', '), pr && computersOf(s, x).length && 'Used by ' + computersOf(s, x).join(', '), x.note].filter(Boolean).map(esc).join(' · ') || 'No details'}</span></div><button data-s="uedit">Edit</button><button data-s="udel" aria-label="Delete unit">✕</button></li>`).join('')}</ul>
     ${i.x ? `<h3>Extra item</h3><label>Name<input id="x_n" value="${esc(i.name)}"></label><div class="bar"><button class="btn" data-s="promote">Move to master list</button><button class="btn" data-s="xdel" style="color:var(--ac)">Remove from this site</button></div>` : ''}`;
     $('#uf').onsubmit = e => {
       e.preventDefault(); const v = k => $('#u_' + k).value.trim();
       const rec = { tag: v('tag'), sn: v('sn'), host: v('host'), room: v('room'), port: v('port'), note: v('note'), kind: v('kind'), mac: v('mac').toUpperCase(), ...(cr ? { tid: v('tid') } : {}), ...(pr ? { ip: v('ip').replace(/\s+/g, '') } : {}) };
       if (pc) { rec.host = rec.host.toUpperCase(); rec.tag = (rec.tag || rec.host).toUpperCase(); if (!rec.host) rec.host = rec.tag; if (!rec.kind && rec.host) rec.kind = classify(rec.host).type; }
-      if (!Object.values(rec).some(Boolean)) return $('#u_' + (pc || pr ? 'host' : 'tag')).focus();
-      if (editing) { mut(s, () => Object.assign(s.units[id].find(x => x.id === editing), rec)); editing = null; redraw(); }
-      else { const plus = $('#u_plus').checked; mut(s, () => { (s.units[id] = s.units[id] || []).push({ id: uid(), ...rec, t: Date.now() }); if (plus) s.counts[id] = (s.counts[id] || 0) + 1; }, 'Unit logged' + (plus ? ', tally +1' : '')); redraw(); $('#u_' + (pc || pr ? 'host' : 'tag')).focus(); }
+      const links = picked();
+      if (pc) Object.assign(rec, { mons: monValue(), prnOther: $('#u_prn').value.trim(), printers: links });
+      const link = uidNow => { if (pr) for (const { u: c } of siteComputers(s)) { const has = (c.printers || []).includes(uidNow), want = links.includes(c.id); if (want && !has) c.printers = [...(c.printers || []), uidNow]; if (!want && has) c.printers = c.printers.filter(x => x !== uidNow); } };
+      if (!Object.entries(rec).some(([k, v]) => Array.isArray(v) ? v.length : v || v === 0)) return $('#u_' + (pc || pr ? 'host' : 'tag')).focus();
+      if (editing) { mut(s, () => { Object.assign(s.units[id].find(x => x.id === editing), rec); link(editing); }); editing = null; redraw(); }
+      else { const plus = $('#u_plus').checked, nid = uid(); mut(s, () => { (s.units[id] = s.units[id] || []).push({ id: nid, ...rec, t: Date.now() }); link(nid); if (plus) s.counts[id] = (s.counts[id] || 0) + 1; }, 'Unit logged' + (plus ? ', tally +1' : '')); redraw(); $('#u_' + (pc || pr ? 'host' : 'tag')).focus(); }
     };
   });
   panel.onclick = e => {
@@ -826,6 +864,7 @@ function itemSheet(id) {
   };
   panel.onchange = e => {
     const t = e.target;
+    monToggle(t);
     if (t.id === 'i_c') { const n = Math.max(0, parseInt(t.value) || 0); mut(s, () => { if (n) s.counts[id] = n; else delete s.counts[id]; }); redraw(); }
     if (t.id === 'i_t') { const n = parseInt(t.value); mut(s, () => { if (n > 0) s.targets[id] = n; else delete s.targets[id]; }); }
     if (t.id === 'i_n') { const v = t.value.trim(); mut(s, () => { if (v) s.inotes[id] = v; else delete s.inotes[id]; }); }
@@ -1082,7 +1121,7 @@ function exportSheet(ids) {
   };
 }
 
-const UNIT_COLS = [['Type', 'kind'], ['Computer name', 'host'], ['Asset tag', 'tag'], ['Serial', 'sn'], ['Room / location', 'room'], ['Port / connected to', 'port'], ['IP address', 'ip'], ['MAC address', 'mac'], ['Terminal ID', 'tid'], ['Note', 'note']];
+const UNIT_COLS = [['Type', 'kind'], ['Computer name', 'host'], ['Asset tag', 'tag'], ['Serial', 'sn'], ['Room / location', 'room'], ['Port / connected to', 'port'], ['IP address', 'ip'], ['MAC address', 'mac'], ['Terminal ID', 'tid'], ['Monitors', 'monOut'], ['Connected printers', 'prnOut'], ['Connected computers', 'pcOut'], ['Note', 'note']];
 const SITE_COLS = [['Department / area', 'place'], ['Address', 'addr'], ['City', 'city'], ['County', 'county'], ['State', 'state'], ['ZIP', 'zip'], ['Phone', 'phone'], ['Ticket / project', 'ticket'], ['Contact', 'contact'], ['Date', 'date'], ['Notes', 'notes']];
 /* Unit rows as a table, leaving out columns nobody filled in. */
 function unitTable(list, withSite) {
@@ -1116,7 +1155,7 @@ function buildWorkbook(ids, opt) {
       for (const { s, l } of list) for (const i of inG(s, g)) {
         const c = cnt(s, i), t = s.targets[i.id] || ''; tot += c;
         r.push([l, i.name, c, t, left(c, t), ...(opt.notes ? [s.inotes[i.id] || ''] : [])]);
-        for (const u of s.units[i.id] || []) us.push({ site: l, item: i.name, u });
+        for (const u of s.units[i.id] || []) us.push({ site: l, item: i.name, u: unitOut(s, u) });
       }
       r.push([], ['Total', '', tot]);
       if (opt.units && us.length) r.push([], ['Logged units'], ...unitTable(us, true));
@@ -1139,7 +1178,7 @@ function buildWorkbook(ids, opt) {
     for (const i of items) {
       const c = cnt(s, i), t = s.targets[i.id] || ''; rows.push([i.name, i.group || '', c, t, left(c, t), ...(opt.notes ? [s.inotes[i.id] || ''] : [])]);
       for (const [k, n] of Object.entries(kindCounts(s.units[i.id]))) bt.push([i.name, k, n]);
-      for (const u of s.units[i.id] || []) us.push({ site: l, item: i.name, u });
+      for (const u of s.units[i.id] || []) us.push({ site: l, item: i.name, u: unitOut(s, u) });
     }
     rows.push(['Total', '', sum(s, items)]);
     if (opt.units && bt.length) rows.push([], ['Logged by type'], ['Item', 'Type', 'Count'], ...bt);
