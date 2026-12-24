@@ -845,15 +845,34 @@ const perList = (s, per) => perItems(s).filter(i => (per || {})[i.id] > 0).map(i
 const perText = (s, u) => perList(s, u.per).map(p => p.n + ' × ' + p.name);
 const perClean = per => Object.fromEntries(Object.entries(per || {}).filter(e => e[1] > 0));
 /* Which computers an item is connected to. */
-const perUsers = (s, id) => siteComputers(s).filter(c => ((c.u.per || {})[id] || 0) > 0).map(c => c.label + (c.u.per[id] > 1 ? ' (' + c.u.per[id] + ')' : ''));
+const perUsers = (s, id) => unitsWhere(s, () => true).filter(c => ((c.u.per || {})[id] || 0) > 0).map(c => c.label + (c.u.per[id] > 1 ? ' (' + c.u.per[id] + ')' : ''));
 const blanksOf = (s, id) => Math.max(0, (s.counts[id] || 0) - (s.units[id] || []).length);
 const perRow = (i, n) => `<div class="prw" data-per="${esc(i.id)}"><span>${esc(i.name)}</span><button type="button" data-s="pdec" aria-label="One less ${esc(i.name)}">−</button><output>${n || 0}</output><button type="button" class="pl" data-s="pinc" aria-label="One more ${esc(i.name)}">+</button></div>`;
-function perBox(s, per, title, note) {
-  const all = perItems(s), top = all.filter(i => /peripheral/i.test(i.group || '') || per[i.id] > 0).sort((a, b) => (per[b.id] > 0) - (per[a.id] > 0)), rest = all.filter(i => !top.includes(i));
+function perBox(s, per, title, note, self) {
+  const all = perItems(s).filter(i => i.id !== self), top = all.filter(i => /peripheral/i.test(i.group || '') || per[i.id] > 0).sort((a, b) => (per[b.id] > 0) - (per[a.id] > 0)), rest = all.filter(i => !top.includes(i));
   return `<h3>${title}</h3><div class="picks" id="perbox" style="max-height:300px;padding:0 6px 0 12px">${top.map(i => perRow(i, per[i.id])).join('') || '<p class="hint">No peripherals on your master list yet.</p>'}</div>
   ${rest.length ? `<label>Something else<select id="per_more"><option value="">Pick an item to add…</option>${rest.map(i => `<option value="${esc(i.id)}">${esc(i.name)}</option>`).join('')}</select></label>` : ''}
+  <label>Not listed? Type it<span class="addrow" style="margin:4px 0"><input id="per_new" autocomplete="off" placeholder="e.g. Foot pedal"><button type="button" class="btn" data-s="pnew">Add</button></span></label>
+  <label class="ck"><input type="checkbox" id="per_keep"> Put typed ones on the master list for every site</label>
   <label class="ck"><input type="checkbox" id="per_t" checked> ${note}</label>`;
 }
+/* Adds a peripheral by typed name, making it an item at this site (or on the master list) if it's new. */
+function perNew(s, per, self) {
+  const box = $('#per_new'), name = box.value.trim().slice(0, 60); if (!name) return box.focus();
+  let i = itemsFor(s).find(x => x.name.toLowerCase() === name.toLowerCase());
+  if (i && i.id === self) return toast('That’s the item you’re in');
+  if (i && !perItems(s).some(x => x.id === i.id)) return toast(`“${i.name}” is its own item on the tally, so log it there`);
+  if (!i) {
+    i = { id: uid(), name };
+    if ($('#per_keep').checked) { i.group = 'Peripherals'; master.items.push(i); persist('master'); } else mut(s, () => s.extra.push(i));
+  }
+  per[i.id] = (per[i.id] || 0) + 1;
+  const row = [...panel.querySelectorAll('[data-per]')].find(r => r.dataset.per === i.id);
+  if (row) row.querySelector('output').textContent = per[i.id];
+  else { $('#perbox').insertAdjacentHTML('afterbegin', perRow(i, per[i.id])); const o = [...panel.querySelectorAll('#per_more option')].find(o => o.value === i.id); if (o) o.remove(); $('#perbox').scrollTop = 0; }
+  box.value = ''; toast(`${i.name}: ${per[i.id]}. Save to update the tally.`);
+}
+panel.addEventListener('keydown', e => { const b = e.key === 'Enter' && { per_new: 'pnew', nf: 'nfadd' }[e.target.id]; if (b) { e.preventDefault(); panel.querySelector(`[data-s=${b}]`).click(); } });
 /* Handles + and − in the peripherals box. */
 function perClick(b, per) {
   if (!/^p(inc|dec)$/.test(b.dataset.s)) return false;
@@ -925,14 +944,14 @@ function readInfo(i) {
 const fillBrand = (i, t) => { if (t.id === 'u_model' && !$('#u_brand').value.trim()) { const b = knownModels(i).m.get(t.value.trim()); if (b) $('#u_brand').value = b; } };
 /* Redraws without losing what's typed in the unit form. */
 function redrawKeep(s) {
-  const f = {}, on = picked(), y = panel.scrollTop, more = $('#u_more') && $('#u_more').open, own = {};
+  const f = {}, on = picked(), y = panel.scrollTop, more = $('#u_more') && $('#u_more').open, pd = $('#u_perd') && $('#u_perd').open, own = {};
   panel.querySelectorAll('#uf input[id],#uf select[id]').forEach(e => { if (e.dataset.cf) own[e.dataset.cf] = e.value; else if (e.id !== 'nf') f[e.id] = e.type === 'checkbox' ? e.checked : e.value; });
   redraw();
   for (const [k, v] of Object.entries(f)) { const e = $('#' + k); if (e && k !== 'u_def') { if (e.type === 'checkbox') e.checked = v; else e.value = v; } }
   panel.querySelectorAll('[data-cf]').forEach(e => { if (own[e.dataset.cf] != null) e.value = own[e.dataset.cf]; });
   panel.querySelectorAll('[data-link]').forEach(e => { e.checked = on.includes(e.dataset.link); });
   if ($('#u_mon')) $('#u_monbox').hidden = $('#u_mon').value !== 'more';
-  drawDefault(s, f.u_def || ''); if ($('#u_more')) $('#u_more').open = !!more; panel.scrollTop = y;
+  drawDefault(s, f.u_def || ''); if ($('#u_more')) $('#u_more').open = !!more; if ($('#u_perd')) $('#u_perd').open = !!pd; panel.scrollTop = y;
 }
 /* Adds or removes one of the person's own info boxes. Returns true if handled. */
 function ownBox(s, id, b) {
@@ -954,12 +973,12 @@ function ownBox(s, id, b) {
 function bulkSheet(id) {
   const s = fix(sites[cur]), i = itemsFor(s).find(x => x.id === id), list = s.units[id] || [], on = new Set(list.filter(u => !u.model).map(u => u.id));
   if (!on.size) list.forEach(u => on.add(u.id));
-  const pc = isComputer(i), per = {};
+  const per = {};
   const btn = () => { const b = panel.querySelector('[data-s=apply]'); b.textContent = `Fill in ${on.size} unit${on.size === 1 ? '' : 's'}`; b.disabled = !on.size; };
   openSheet(() => {
-    panel.innerHTML = head('Fill in ' + i.name) + `<p class="hint" style="margin-top:0">Whatever you type goes on every ticked unit. Boxes left blank don't change anything.${pc ? ' For peripherals, set how many each computer has.' : ''}</p>
+    panel.innerHTML = head('Fill in ' + i.name) + `<p class="hint" style="margin-top:0">Whatever you type goes on every ticked unit. Boxes left blank don't change anything. For peripherals, set how many each one has.</p>
     <div class="two">${brandModel(i, {})}</div>${moreInfo({ ...i, fields: [] }, {}, [{ cf: Object.fromEntries(ownFields(i, list).map(f => [f, 1])) }]).replace(/<label>Add your own[\s\S]*?<\/label>/, '').replace('<details class="more"', '<details open class="more"')}
-    ${pc ? perBox(s, per, 'Peripherals on each one', 'Update the main tally too (untick if they’re already counted)') : ''}
+    ${perBox(s, per, 'Peripherals on each one', 'Update the main tally too (untick if they’re already counted)', id)}
     <div class="bar"><button class="btn" data-s="all">Tick all</button><button class="btn" data-s="none">Untick all</button></div>
     <div class="picks" style="max-height:300px">${list.map(u => `<label class="ck"><input type="checkbox" data-b="${esc(u.id)}"${on.has(u.id) ? ' checked' : ''}> <span>${esc(u.host || u.tag || u.sn || 'Unit')} <small>${esc([makeOf(u), u.room].filter(Boolean).join(' · ') || 'no model yet')}</small></span></label>`).join('')}</div>
     <div class="bar"><button class="btn pri" data-s="apply"></button><button class="btn" data-s="back">Back</button></div>`;
@@ -969,9 +988,10 @@ function bulkSheet(id) {
   panel.onclick = e => {
     const b = e.target.closest('[data-s]'); if (!b) return;
     if (perClick(b, per)) return;
+    if (b.dataset.s === 'pnew') return perNew(s, per, id);
     if (b.dataset.s === 'back') return itemSheet(id);
     if (b.dataset.s === 'all' || b.dataset.s === 'none') { panel.querySelectorAll('[data-b]').forEach(x => { x.checked = b.dataset.s === 'all'; x.checked ? on.add(x.dataset.b) : on.delete(x.dataset.b); }); return btn(); }
-    const r = readInfo(i), { cf, ...top } = r, set = Object.entries(top).filter(x => x[1]), add = perClean(per), tally = pc && $('#per_t').checked;
+    const r = readInfo(i), { cf, ...top } = r, set = Object.entries(top).filter(x => x[1]), add = perClean(per), tally = $('#per_t').checked;
     if (!set.length && !Object.keys(cf).length && !Object.keys(add).length) return toast('Type a brand, model or other info first');
     mut(s, () => { for (const u of s.units[id]) if (on.has(u.id)) { for (const [k, v] of set) u[k] = v; if (Object.keys(cf).length) u.cf = { ...(u.cf || {}), ...cf }; if (Object.keys(add).length) { const now = { ...(u.per || {}), ...add }; if (tally) perTally(s, u.per, now); u.per = now; } } }, `Filled in ${on.size} unit${on.size === 1 ? '' : 's'}`);
     itemSheet(id);
@@ -985,7 +1005,7 @@ function itemSheet(id) {
   openSheet(() => {
     const i = it(); if (!i) return closeSheet();
     const pc = isComputer(i), cr = isCardReader(i), pr = !pc && isPrinter(i);
-    const c = s.counts[id] || 0, t = s.targets[id] ?? '', u = s.units[id] || [], ed = editing && u.find(x => x.id === editing) || {}, filling = editing === 'blank', blanks = blanksOf(s, id), using = perUsers(s, id);
+    const c = s.counts[id] || 0, t = s.targets[id] ?? '', u = s.units[id] || [], ed = editing && u.find(x => x.id === editing) || {}, filling = editing === 'blank', blanks = blanksOf(s, id), users = perUsers(s, id), using = [...new Set(users)].map(x => { const n = users.filter(y => y === x).length; return n > 1 ? x + ' × ' + n : x; });
     if (perFor !== (editing || 'new')) { perFor = editing || 'new'; per = { ...(ed.per || {}) }; }
     panel.innerHTML = head(i.name) + `<div class="big"><button data-s="dec" aria-label="Remove one">−</button><output>${c}</output><button data-s="inc" class="pl" aria-label="Add one">+</button></div>
     ${blanks && !editing ? `<ul class="units blanks">${Array.from({ length: allBlank ? blanks : Math.min(3, blanks) }, (_, n) => `<li><div><b>Blank ${n + 1}</b><span>Counted, no info yet</span></div><button data-s="fill">Fill in</button><button data-s="unblank" aria-label="Remove this blank one">✕</button></li>`).join('')}${blanks > 3 ? `<li><button data-s="allblank" style="flex:1">${allBlank ? 'Show fewer' : `Show ${blanks - 3} more blank`}</button></li>` : ''}</ul>` : ''}
@@ -1003,7 +1023,7 @@ function itemSheet(id) {
     <label>Room / location<input id="u_room" value="${esc(ed.room)}"></label><label>Port / connected to<input id="u_port" value="${esc(ed.port)}" placeholder="e.g. 3A-12, switch port, dock"></label>
     <label>Serial number<input id="u_sn" value="${esc(ed.sn)}" autocomplete="off" autocapitalize="characters"></label><label>MAC address<input id="u_mac" value="${esc(ed.mac)}" autocomplete="off" autocapitalize="characters" placeholder="e.g. 00:1A:2B:3C:4D:5E"></label>
     ${cr ? `<label>Terminal ID (TID)<input id="u_tid" value="${esc(ed.tid)}" autocomplete="off" autocapitalize="characters"></label>` : ''}<label>Type<input id="u_kind" value="${esc(ed.kind)}" list="kinds" placeholder="e.g. Clinical"></label></div>
-    ${pc ? `<div class="two">${monField(ed.mons)}</div><h3>Printers this computer uses</h3>${pickList(sitePrinters(s), x => (ed.printers || []).includes(x.id), 'No printers logged at this site yet. Log one under a printer item and it shows up here to tick.')}<label>Other printer (not logged)<input id="u_prn" value="${esc(ed.prnOther)}" autocomplete="off" placeholder="Printer name"></label><div id="u_defbox"></div>${perBox(s, per, 'Peripherals on this computer', 'Update the main tally too (untick if they’re already counted)')}` : ''}
+    ${pc ? `<div class="two">${monField(ed.mons)}</div><h3>Printers this computer uses</h3>${pickList(sitePrinters(s), x => (ed.printers || []).includes(x.id), 'No printers logged at this site yet. Log one under a printer item and it shows up here to tick.')}<label>Other printer (not logged)<input id="u_prn" value="${esc(ed.prnOther)}" autocomplete="off" placeholder="Printer name"></label><div id="u_defbox"></div>${perBox(s, per, 'Peripherals on this computer', 'Update the main tally too (untick if they’re already counted)', id)}` : `<details class="more" id="u_perd"${Object.values(per).some(Boolean) ? ' open' : ''}><summary>Peripherals on this device</summary>${perBox(s, per, 'What’s connected to it', 'Update the main tally too (untick if they’re already counted)', id)}</details>`}
     ${pr ? `<h3>Computers that use this printer</h3>${pickList(siteComputers(s), x => !!editing && (x.printers || []).includes(editing), 'No computers logged at this site yet.')}` : ''}
     ${moreInfo(i, ed, u)}
     <label>Unit note<input id="u_note" value="${esc(ed.note)}" placeholder="Condition, model, who uses it…"></label>
@@ -1012,7 +1032,7 @@ function itemSheet(id) {
     ${editing ? '' : '<label class="ck"><input type="checkbox" id="u_plus" checked> Also add to the tally</label>'}
     <div class="bar"><button class="btn pri">${editing ? 'Save unit' : 'Log unit'}</button>${editing ? '<button type="button" class="btn" data-s="ucancel">Cancel</button>' : ''}</div></form>
     ${u.length && !editing ? `<button class="btn" data-s="bulk" style="width:100%">Fill in brand, model and info on several</button>` : ''}
-    <ul class="units">${u.slice().reverse().map(x => `<li data-u="${esc(x.id)}"><div><b>${esc(x.host || x.tag || x.sn || makeOf(x) || 'Unit')}</b><span>${[x.kind, (x.host || x.tag || x.sn) && makeOf(x), x.tag && x.tag !== x.host && 'Tag ' + x.tag, x.sn && 'SN ' + x.sn, x.ip && 'IP ' + x.ip, x.mac && 'MAC ' + x.mac, x.tid && 'TID ' + x.tid, x.room, x.port && 'Port ' + x.port, pc && monText(x.mons), ...(pc ? perText(s, x) : []), pc && printersOf(s, x).length && 'Prints to ' + printersOf(s, x).join(', '), pr && computersOf(s, x).length && 'Used by ' + computersOf(s, x).join(', '), ...detailText(i, x), x.note].filter(Boolean).map(esc).join(' · ') || 'No details'}</span></div><button data-s="uedit">Edit</button><button data-s="udel" aria-label="Delete unit">✕</button></li>`).join('')}</ul>
+    <ul class="units">${u.slice().reverse().map(x => `<li data-u="${esc(x.id)}"><div><b>${esc(x.host || x.tag || x.sn || makeOf(x) || 'Unit')}</b><span>${[x.kind, (x.host || x.tag || x.sn) && makeOf(x), x.tag && x.tag !== x.host && 'Tag ' + x.tag, x.sn && 'SN ' + x.sn, x.ip && 'IP ' + x.ip, x.mac && 'MAC ' + x.mac, x.tid && 'TID ' + x.tid, x.room, x.port && 'Port ' + x.port, pc && monText(x.mons), ...perText(s, x), pc && printersOf(s, x).length && 'Prints to ' + printersOf(s, x).join(', '), pr && computersOf(s, x).length && 'Used by ' + computersOf(s, x).join(', '), ...detailText(i, x), x.note].filter(Boolean).map(esc).join(' · ') || 'No details'}</span></div><button data-s="uedit">Edit</button><button data-s="udel" aria-label="Delete unit">✕</button></li>`).join('')}</ul>
     ${i.x ? `<h3>Extra item</h3><label>Name<input id="x_n" value="${esc(i.name)}"></label><div class="bar"><button class="btn" data-s="promote">Move to master list</button><button class="btn" data-s="xdel" style="color:var(--ac)">Remove from this site</button></div>` : ''}`;
     if (pc) { drawDefault(s, ed.defPrn || ''); $('#u_prn').oninput = () => drawDefault(s); }
     $('#uf').onsubmit = e => {
@@ -1020,8 +1040,8 @@ function itemSheet(id) {
       const rec = { tag: v('tag'), sn: v('sn'), host: v('host'), room: v('room'), port: v('port'), note: v('note'), kind: v('kind'), mac: v('mac').toUpperCase(), ...(cr ? { tid: v('tid') } : {}), ...(pr ? { ip: v('ip').replace(/\s+/g, '') } : {}) };
       if (pc) { rec.host = rec.host.toUpperCase(); rec.tag = (rec.tag || rec.host).toUpperCase(); if (!rec.host) rec.host = rec.tag; if (!rec.kind && rec.host) rec.kind = classify(rec.host).type; }
       const links = picked(); Object.assign(rec, readInfo(i)); let moved = '';
-      if (pc) rec.per = perClean(per);
-      const tally = was => { if (pc && $('#per_t').checked) moved = perTally(s, was, rec.per); };
+      rec.per = perClean(per);
+      const tally = (was, times = 1) => { if ($('#per_t').checked) moved = perTally(s, was, Object.fromEntries(Object.entries(rec.per).map(([k, n]) => [k, n * times]))); };
       if (pc) Object.assign(rec, { mons: monValue(), prnOther: $('#u_prn').value.trim(), printers: links, defPrn: $('#u_def') ? $('#u_def').value : '' });
       const link = uidNow => { if (pr) for (const { u: c } of siteComputers(s)) { const has = (c.printers || []).includes(uidNow), want = links.includes(c.id); if (want && !has) c.printers = [...(c.printers || []), uidNow]; if (!want && has) { c.printers = c.printers.filter(x => x !== uidNow); if (c.defPrn === uidNow) c.defPrn = ''; } } };
       if (!Object.entries(rec).some(([k, v]) => v && typeof v === 'object' ? Object.values(v).some(Boolean) : v || v === 0)) return $('#u_' + (pc || pr ? 'host' : 'tag')).focus();
@@ -1029,7 +1049,7 @@ function itemSheet(id) {
       else {
         const qty = $('#u_qty') ? Math.min(200, Math.max(1, parseInt($('#u_qty').value) || 1)) : 1;
         if (qty > 1 && (rec.host || rec.tag || rec.sn || rec.mac)) return toast('A name, tag, serial or MAC belongs to one device. Clear it, or set how many to 1.');
-        const plus = !filling && $('#u_plus').checked, nid = uid(); mut(s, () => { for (let n = 1; n < qty; n++) (s.units[id] = s.units[id] || []).push({ id: uid() + n, ...clone(rec), t: Date.now() }); (s.units[id] = s.units[id] || []).push({ id: nid, ...rec, t: Date.now() }); link(nid); tally({}); if (filling) s.counts[id] = Math.max(s.counts[id] || 0, s.units[id].length); if (plus) s.counts[id] = (s.counts[id] || 0) + qty; }); toast((filling ? 'Filled in' : qty > 1 ? qty + ' units logged' : 'Unit logged') + (plus ? ', tally +' + qty : '') + (moved ? '. Tally: ' + moved : ''), true); per = {}; perFor = null; const wasFilling = filling; editing = null; redraw(); if (wasFilling) { panel.scrollTop = 0; return; } $('#u_' + (pc || pr ? 'host' : 'tag')).focus(); }
+        const plus = !filling && $('#u_plus').checked, nid = uid(); mut(s, () => { for (let n = 1; n < qty; n++) (s.units[id] = s.units[id] || []).push({ id: uid() + n, ...clone(rec), t: Date.now() }); (s.units[id] = s.units[id] || []).push({ id: nid, ...rec, t: Date.now() }); link(nid); tally({}, qty); if (filling) s.counts[id] = Math.max(s.counts[id] || 0, s.units[id].length); if (plus) s.counts[id] = (s.counts[id] || 0) + qty; }); toast((filling ? 'Filled in' : qty > 1 ? qty + ' units logged' : 'Unit logged') + (plus ? ', tally +' + qty : '') + (moved ? '. Tally: ' + moved : ''), true); per = {}; perFor = null; const wasFilling = filling; editing = null; redraw(); if (wasFilling) { panel.scrollTop = 0; return; } $('#u_' + (pc || pr ? 'host' : 'tag')).focus(); }
     };
   });
   panel.onclick = e => {
@@ -1037,6 +1057,7 @@ function itemSheet(id) {
     switch (b.dataset.s) {
       case 'inc': mut(s, () => s.counts[id] = (s.counts[id] || 0) + 1); return redrawKeep(s);
       case 'pinc': case 'pdec': return perClick(b, per);
+      case 'pnew': return perNew(s, per, id);
       case 'fill': editing = 'blank'; redraw(); $('#u_head').scrollIntoView(); return panel.querySelector('#uf input').focus({ preventScroll: true });
       case 'unblank': mut(s, () => { s.counts[id]--; if (!s.counts[id]) delete s.counts[id]; }, 'Removed one from the tally'); return redrawKeep(s);
       case 'allblank': allBlank = !allBlank; return redrawKeep(s);
