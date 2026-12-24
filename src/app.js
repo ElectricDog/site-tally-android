@@ -503,7 +503,7 @@ function canLeave() {
   warned = Date.now(); toast('You typed something that isn’t saved. Tap again to leave it.'); return false;
 }
 sheet.addEventListener('click', e => { if (e.target.closest('.scrim')) { if (canLeave()) closeSheet(); } else if (e.target.closest('[data-close]')) closeSheet(); });
-const head = (t, i) => { const n = i ? ((sites[cur].units || {})[i.id] || []).length : 0; return `<div class="sh">${i ? catIcon(i.group) : ''}<h2>${esc(t)}</h2>${n ? `<button class="jump" data-s="jump">${n} logged ↓</button>` : ''}<button class="x" data-close aria-label="Close">×</button></div>`; };
+const head = (t, i) => { return `<div class="sh">${i ? catIcon(i.group) : ''}<h2>${esc(t)}</h2><button class="x" data-close aria-label="Close">×</button></div>`; };
 
 function homeMenu() {
   openSheet(() => {
@@ -625,7 +625,6 @@ function siteForm(edit) {
       results = null; redraw(); toast('Filled in from OpenStreetMap');
     }
   };
-  setTimeout(() => { if (!edit) $('#f_name').focus(); }, 50);
 }
 
 function siteMenu() {
@@ -678,7 +677,6 @@ function addItemForm(extra) {
       else { master.items.push({ id: uid(), name: n, group: $('#a_g').value.trim() || 'Other' }); persist('master'); }
       closeSheet(); toast(`Added “${n}”`);
     };
-    setTimeout(() => $('#a_n').focus(), 50);
   });
 }
 
@@ -827,14 +825,13 @@ function pasteSheet(fixed, text0) {
       panel.innerHTML = head('Paste computer names') + `<p class="hint" style="margin-top:0">One per line, or separated by spaces or commas. Each name is saved as both the computer name and the asset tag. To add a room, put it after the name on the same line, like “E263311301 Room 12”.</p>
       <textarea id="pt" rows="9" placeholder="S263311301&#10;E263311301 Room 12" autocapitalize="characters">${esc(txt)}</textarea>
       <div class="bar"><button class="btn pri" data-s="prev">Preview</button>${fixed ? '<button class="btn" data-s="back">Back</button>' : ''}</div>`;
-      setTimeout(() => { const t = $('#pt'); if (t) t.focus(); }, 50);
       return;
     }
     const ok = rows.filter(r => !r.dup), by = {};
     for (const r of ok) { const k = (r.type || 'No type') + (fixed ? '' : ' → ' + nameOf(r.item)); by[k] = (by[k] || 0) + 1; }
     panel.innerHTML = head(fixed ? 'Add to ' + nameOf(fixed) : 'Check before adding') + `<div class="sum" style="grid-template-columns:repeat(auto-fit,minmax(110px,1fr))">${Object.entries(by).map(([k, n]) => `<div><b>${n}</b><span>${esc(k)}</span></div>`).join('') || '<div><b>0</b><span>new names</span></div>'}</div>
       <label>Room / location for names without one (optional)<input id="pr" value="${esc(room)}"></label>
-      <div class="two">${monField(mons)}</div>
+      <h3>Monitors on each one</h3>${monField(mons)}
       <label class="ck"><input type="checkbox" id="pp"${plus ? ' checked' : ''}> Also add each one to the tally</label>
       ${(() => { const n = [...new Set(ok.map(r => r.item))].reduce((a, k) => a + Math.min(blanksOf(s, k), ok.filter(r => r.item === k).length), 0); return n ? `<label class="ck"><input type="checkbox" id="pb"${useBlank ? ' checked' : ''}> Fill in the ${n} blank one${n === 1 ? '' : 's'} already counted first</label>` : ''; })()}
       <div class="bar"><button class="btn pri" data-s="add"${ok.length ? '' : ' disabled'}>Add ${ok.length} computer${ok.length === 1 ? '' : 's'}</button><button class="btn" data-s="edit">Edit list</button></div>
@@ -875,9 +872,11 @@ function drawDefault(s, chosen) {
   box.innerHTML = l.length > 1 ? `<label>Default printer<select id="u_def"><option value="">Not set</option>${l.map(p => `<option value="${esc(p.key)}"${p.key === was ? ' selected' : ''}>${esc(p.label)}</option>`).join('')}</select></label><p class="hint" style="margin:2px 0 6px">The default printer shows with _D after its name.</p>` : '';
 }
 const monText = n => n == null || n === '' ? '' : +n === 0 ? 'No monitor' : +n === 1 ? 'Single monitor' : +n === 2 ? 'Dual monitors' : +n === 3 ? 'Triple monitors' : n + ' monitors';
-const monField = v => { const more = v != null && v !== '' && +v > 3; return `<label>Monitors<select id="u_mon">${[['', 'Not set'], ['0', 'None'], ['1', 'Single (1)'], ['2', 'Dual (2)'], ['3', 'Triple (3)'], ['more', 'More than 3…']].map(([k, l]) => `<option value="${k}"${(more ? 'more' : String(v ?? '')) === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label><label id="u_monbox"${more ? '' : ' hidden'}>How many monitors?<input id="u_monn" type="number" inputmode="numeric" min="4" value="${more ? +v : ''}" placeholder="e.g. 4"></label>`; };
+const monField = v => { const more = v != null && v !== '' && +v > 3, now = more ? 'more' : String(v ?? ''); return `<div class="seg" role="group" aria-label="Monitors">${[['0', 'None'], ['1', '1'], ['2', '2'], ['3', '3'], ['more', 'More']].map(([k, l]) => `<button type="button" data-mon="${k}" aria-pressed="${now === k}">${l}</button>`).join('')}</div><input type="hidden" id="u_mon" value="${now}"><label id="u_monbox"${more ? '' : ' hidden'}>How many monitors?<input id="u_monn" type="number" inputmode="numeric" min="4" value="${more ? +v : ''}" placeholder="e.g. 4"></label>`; };
+const monSync = () => { const v = $('#u_mon') && $('#u_mon').value; panel.querySelectorAll('[data-mon]').forEach(b => b.setAttribute('aria-pressed', b.dataset.mon === v)); if ($('#u_monbox')) $('#u_monbox').hidden = v !== 'more'; };
+panel.addEventListener('click', e => { const b = e.target.closest('[data-mon]'); if (b) { const m = $('#u_mon'); m.value = m.value === b.dataset.mon ? '' : b.dataset.mon; monSync(); } });
 const monValue = () => { const v = $('#u_mon').value; return v === '' ? '' : v === 'more' ? (parseInt($('#u_monn').value) || '') : +v; };
-const monToggle = t => { if (t.id === 'u_mon') { $('#u_monbox').hidden = t.value !== 'more'; if (t.value === 'more') $('#u_monn').focus(); } };
+const monToggle = () => {};
 const pickList = (list, on, empty) => list.length ? `<div class="picks">${list.map(x => `<label class="ck"><input type="checkbox" data-link="${esc(x.u.id)}"${on(x.u) ? ' checked' : ''}> <span>${esc(x.label)} <small>${esc([x.item, x.u.room, x.u.host && x.u.ip].filter(Boolean).join(' · '))}</small></span></label>`).join('')}</div>` : `<p class="hint" style="margin:2px 0 6px">${empty}</p>`;
 const picked = () => [...panel.querySelectorAll('[data-link]:checked')].map(b => b.dataset.link);
 /* A copy of a unit with its links written out as names, for Excel. */
@@ -894,7 +893,7 @@ const blanksOf = (s, id) => Math.max(0, (s.counts[id] || 0) - (s.units[id] || []
 const perRow = (i, n) => `<div class="prw" data-per="${esc(i.id)}"><span>${esc(i.name)}</span><button type="button" data-s="pdec" aria-label="One less ${esc(i.name)}">−</button><output>${n || 0}</output><button type="button" class="pl" data-s="pinc" aria-label="One more ${esc(i.name)}">+</button></div>`;
 function perBox(s, per, title, note, self) {
   const all = perItems(s).filter(i => i.id !== self), top = all.filter(i => /peripheral/i.test(i.group || '') || per[i.id] > 0).sort((a, b) => (per[b.id] > 0) - (per[a.id] > 0)), rest = all.filter(i => !top.includes(i));
-  return `<h3>${title}</h3><div class="picks" id="perbox" style="max-height:300px;padding:0 6px 0 12px">${top.map(i => perRow(i, per[i.id])).join('') || '<p class="hint">No peripherals on your master list yet.</p>'}</div>
+  return `${title ? `<h3>${title}</h3>` : ''}<div class="picks" id="perbox" style="max-height:300px;padding:0 6px 0 12px">${top.map(i => perRow(i, per[i.id])).join('') || '<p class="hint">No peripherals on your master list yet.</p>'}</div>
   ${rest.length ? `<label>Something else<select id="per_more"><option value="">Pick an item to add…</option>${rest.map(i => `<option value="${esc(i.id)}">${esc(i.name)}</option>`).join('')}</select></label>` : ''}
   <label>Not listed? Type it<span class="addrow" style="margin:4px 0"><input id="per_new" autocomplete="off" placeholder="e.g. Foot pedal"><button type="button" class="btn" data-s="pnew">Add</button></span></label>
   <label class="ck"><input type="checkbox" id="per_keep"> Put typed ones on the master list for every site</label>
@@ -938,6 +937,12 @@ function perTally(s, was, now) {
   return out.join(', ');
 }
 
+/* ---------- sections of the info form ---------- */
+const SEC = { tag: [216, 'M4 4h8l8 8-8 8-8-8z|c,8.500,8.500,1.200'], pin: [350, 'M12 21c4.500-5 6.500-8 6.500-11a6.500 6.500 0 0 0-13 0c0 3 2 6 6.500 11z|c,12,10,2.200'], screen: [190, 'M3 5h18v11H3z|M12 16v4|M8 20h8'], printer: [262, 'M7 9V4h10v5|M7 17H4V9h16v8h-3|M7 14h10v6H7z'], per: [322, 'M3 7h18v10H3z|M7 10.500h.200|M11 10.500h.200|M15 10.500h.200|M8 14h8'], info: [168, 'c,12,12,9|M12 11v5|M12 7.800v.200'], note: [40, 'M5 4h14v11l-5 5H5z|M14 20v-5h5|M8.500 9h7|M8.500 12.500h4'] };
+const secIcon = k => `<span class="ic" style="--h:${SEC[k][0]}">${svg(SEC[k][1])}</span>`;
+const sec = (id, icon, title, body, open) => `<details class="more" id="${id}"${open ? ' open' : ''}><summary>${secIcon(icon)}${title}</summary>${body}</details>`;
+const hueOf = k => ({ clinical: 168, business: 216, bca: 352 })[String(k).toLowerCase()] ?? catOf(k).h;
+
 /* ---------- device info: brand, model and details that fit the device ---------- */
 const DETAILS = [
   [i => isComputer(i), [['os', 'Operating system', ['Windows 11', 'Windows 10']], ['ram', 'Memory', ['8 GB', '16 GB', '32 GB']], ['disk', 'Storage', ['256 GB', '512 GB', '1 TB']]]],
@@ -970,10 +975,10 @@ const itemDef = (s, id) => master.items.find(i => i.id === id) || s.extra.find(i
 const ownFields = (i, list) => [...new Set([...(i.fields || []), ...(list || []).flatMap(u => Object.keys(u.cf || {}).filter(k => u.cf[k]))])];
 const detailText = (i, u) => [...detailsFor(i).map(([k]) => u[k]), u.cond, ...Object.entries(u.cf || {}).filter(e => e[1]).map(([k, v]) => k + ': ' + v)];
 const sugg = (id, l) => `<datalist id="${id}">${[...l].map(v => `<option value="${esc(v)}">`).join('')}</datalist>`;
-const brandModel = (i, u) => { const k = knownModels(i); return `<label>Brand<input id="u_brand" value="${esc(u.brand)}" list="dl_brand" autocomplete="off" placeholder="e.g. ${esc([...k.brands][0] || 'Logitech')}"></label><label>Model<input id="u_model" value="${esc(u.model)}" list="dl_model" autocomplete="off" placeholder="e.g. ${esc([...k.m.keys()][0] || 'model name')}"></label>${sugg('dl_brand', k.brands)}${sugg('dl_model', k.m.keys())}`; };
+const brandModel = (i, u) => { const k = knownModels(i); return `<label class="wide">Model<input id="u_model" value="${esc(u.model)}" list="dl_model" autocomplete="off" placeholder="e.g. ${esc([...k.m.keys()][0] || 'model name')}"></label><label>Brand<input id="u_brand" value="${esc(u.brand)}" list="dl_brand" autocomplete="off" placeholder="e.g. ${esc([...k.brands][0] || 'Logitech')}"></label>${sugg('dl_brand', k.brands)}${sugg('dl_model', k.m.keys())}`; };
 function moreInfo(i, u, list) {
   const own = ownFields(i, list);
-  return `<details class="more" id="u_more"><summary>More info</summary><div class="two">${detailsFor(i).map(([k, l, o]) => `<label>${l}<input id="u_${k}" value="${esc(u[k])}"${o.length ? ` list="dl_${k}"` : ''} autocomplete="off">${o.length ? sugg('dl_' + k, o) : ''}</label>`).join('')}<label>Condition<input id="u_cond" value="${esc(u.cond)}" list="dl_cond" autocomplete="off">${sugg('dl_cond', ['New', 'Good', 'Worn', 'Needs repair', 'Replace'])}</label>
+  return `<details class="more" id="u_more"><summary>${secIcon('info')}More info</summary><div class="two">${detailsFor(i).map(([k, l, o]) => `<label>${l}<input id="u_${k}" value="${esc(u[k])}"${o.length ? ` list="dl_${k}"` : ''} autocomplete="off">${o.length ? sugg('dl_' + k, o) : ''}</label>`).join('')}<label>Condition<input id="u_cond" value="${esc(u.cond)}" list="dl_cond" autocomplete="off">${sugg('dl_cond', ['New', 'Good', 'Worn', 'Needs repair', 'Replace'])}</label>
     ${own.map((f, n) => `<label>${esc(f)}<input id="cf_${n}" data-cf="${esc(f)}" value="${esc((u.cf || {})[f])}" autocomplete="off"></label>`).join('')}</div>
     <label>Add your own info box<span class="addrow" style="margin:4px 0"><input id="nf" autocomplete="off" placeholder="e.g. Warranty ends"><button type="button" class="btn" data-s="nfadd">Add box</button></span></label>
     ${(i.fields || []).length ? `<p class="hint" style="margin:0 0 6px">Remove a box: ${i.fields.map(f => `<button type="button" class="link" data-s="nfdel" data-f="${esc(f)}">${esc(f)} ✕</button>`).join(' ')}</p>` : ''}</details>`;
@@ -988,14 +993,15 @@ function readInfo(i) {
 const fillBrand = (i, t) => { if (t.id === 'u_model' && !$('#u_brand').value.trim()) { const b = knownModels(i).m.get(t.value.trim()); if (b) $('#u_brand').value = b; } };
 /* Redraws without losing what's typed in the unit form. */
 function redrawKeep(s) {
-  const f = {}, on = picked(), y = panel.scrollTop, more = $('#u_more') && $('#u_more').open, pd = $('#u_perd') && $('#u_perd').open, own = {};
+  const f = {}, on = picked(), y = panel.scrollTop, pasted = $('#i_paste') && $('#i_paste').value, opened = {}, own = {};
   panel.querySelectorAll('#uf input[id],#uf select[id]').forEach(e => { if (e.dataset.cf) own[e.dataset.cf] = e.value; else if (e.id !== 'nf') f[e.id] = e.type === 'checkbox' ? e.checked : e.value; });
+  panel.querySelectorAll('details[id]').forEach(e => { opened[e.id] = e.open; });
   redraw();
   for (const [k, v] of Object.entries(f)) { const e = $('#' + k); if (e && k !== 'u_def') { if (e.type === 'checkbox') e.checked = v; else e.value = v; } }
   panel.querySelectorAll('[data-cf]').forEach(e => { if (own[e.dataset.cf] != null) e.value = own[e.dataset.cf]; });
   panel.querySelectorAll('[data-link]').forEach(e => { e.checked = on.includes(e.dataset.link); });
-  if ($('#u_mon')) $('#u_monbox').hidden = $('#u_mon').value !== 'more';
-  drawDefault(s, f.u_def || ''); if ($('#u_more')) $('#u_more').open = !!more; if ($('#u_perd')) $('#u_perd').open = !!pd; panel.scrollTop = y;
+  monSync(); if (pasted && $('#i_paste')) $('#i_paste').value = pasted; for (const [k, v] of Object.entries(opened)) { const e = $('#' + k); if (e) e.open = v; }
+  drawDefault(s, f.u_def || ''); panel.scrollTop = y;
 }
 /* Adds or removes one of the person's own info boxes. Returns true if handled. */
 function ownBox(s, id, b) {
@@ -1043,7 +1049,7 @@ function bulkSheet(id) {
 }
 
 function itemSheet(id) {
-  const s = fix(sites[cur]); let editing = null, per = {}, perFor = null, allBlank = false;
+  const s = fix(sites[cur]); let editing = null, per = {}, perFor = null, allBlank = false, tab = (s.units[id] || []).length ? 'list' : 'add';
   const it = () => itemsFor(s).find(i => i.id === id);
   if (!it()) return;
   openSheet(() => {
@@ -1051,36 +1057,43 @@ function itemSheet(id) {
     const pc = isComputer(i), cr = isCardReader(i), pr = !pc && isPrinter(i);
     const c = s.counts[id] || 0, t = s.targets[id] ?? '', u = s.units[id] || [], ed = editing && u.find(x => x.id === editing) || {}, filling = editing === 'blank', blanks = blanksOf(s, id), users = perUsers(s, id), using = [...new Set(users)].map(x => { const n = users.filter(y => y === x).length; return n > 1 ? x + ' × ' + n : x; });
     if (perFor !== (editing || 'new')) { perFor = editing || 'new'; per = { ...(ed.per || {}) }; }
-    panel.innerHTML = head(i.name, i) + `<div class="big"><button data-s="dec" aria-label="Remove one">−</button><output>${c}</output><button data-s="inc" class="pl" aria-label="Add one">+</button></div>
-    ${blanks && !editing ? `<ul class="units blanks">${Array.from({ length: allBlank ? blanks : Math.min(3, blanks) }, (_, n) => `<li><div><b>Blank ${n + 1}</b><span>Counted, no info yet</span></div><button data-s="fill">Fill in</button><button data-s="unblank" aria-label="Remove this blank one">✕</button></li>`).join('')}${blanks > 3 ? `<li><button data-s="allblank" style="flex:1">${allBlank ? 'Show fewer' : `Show ${blanks - 3} more blank`}</button></li>` : ''}</ul>` : ''}
-    ${using.length ? `<p class="hint" style="margin-top:0">Connected to: ${esc(using.join(', '))}</p>` : ''}
-    <div class="two"><label>Exact count<input id="i_c" type="number" inputmode="numeric" min="0" value="${c}"></label><label>Target / expected<input id="i_t" type="number" inputmode="numeric" min="0" value="${esc(t)}" placeholder="Optional"></label></div>
-    <label>Notes for this item at this site<textarea id="i_n" rows="2" placeholder="e.g. 3 in storage, 2 need new power bricks">${esc(s.inotes[id])}</textarea></label>
-    ${pc && !editing ? `<h3>Paste computer names</h3><p class="hint" style="margin:2px 0 6px">Paste a list like S263311301, E263311301. Each becomes a unit with that name as its computer name and asset tag; E is clinical, S is business, BCA is BCA (change rules on the Master list screen).</p>
-    <textarea id="i_paste" rows="4" placeholder="S263311301&#10;E263311301" autocapitalize="characters"></textarea><button class="btn pri" data-s="paste" style="width:100%;margin-top:8px">Preview names</button>` : ''}
-    <h3 id="u_head">${filling ? 'Fill in a blank one' : editing ? 'Edit unit' : pc ? 'Or log one computer' : 'Log a unit'}</h3>
-    <form id="uf"><div class="two">
-    ${pc ? `<label>Computer name / asset tag<input id="u_host" value="${esc(ed.host)}" autocomplete="off" autocapitalize="characters" placeholder="e.g. E263311301"></label><label>Asset tag, if different<input id="u_tag" value="${esc(ed.tag && ed.tag !== ed.host ? ed.tag : '')}" autocomplete="off" autocapitalize="characters"></label>`
-        : pr ? `<label>Printer name<input id="u_host" value="${esc(ed.host)}" autocomplete="off" autocapitalize="characters" placeholder="e.g. print queue name"></label><label>IP address<input id="u_ip" value="${esc(ed.ip)}" autocomplete="off" inputmode="decimal" placeholder="e.g. 10.20.30.40"></label><label>Asset tag<input id="u_tag" value="${esc(ed.tag)}" autocomplete="off"></label>`
-        : `<label>Asset tag<input id="u_tag" value="${esc(ed.tag)}" autocomplete="off"></label><label>Computer / device name<input id="u_host" value="${esc(ed.host)}" autocomplete="off" autocapitalize="characters"></label>`}
-    ${brandModel(i, ed)}
-    <label>Room / location<input id="u_room" value="${esc(ed.room)}"></label><label>Port / connected to<input id="u_port" value="${esc(ed.port)}" placeholder="e.g. 3A-12, switch port, dock"></label>
-    <label>Serial number<input id="u_sn" value="${esc(ed.sn)}" autocomplete="off" autocapitalize="characters"></label><label>MAC address<input id="u_mac" value="${esc(ed.mac)}" autocomplete="off" autocapitalize="characters" placeholder="e.g. 00:1A:2B:3C:4D:5E"></label>
-    ${cr ? `<label>Terminal ID (TID)<input id="u_tid" value="${esc(ed.tid)}" autocomplete="off" autocapitalize="characters"></label>` : ''}<label>Type<input id="u_kind" value="${esc(ed.kind)}" list="kinds" placeholder="e.g. Clinical"></label></div>
-    ${pc ? `<div class="two">${monField(ed.mons)}</div><h3>Printers this computer uses</h3>${pickList(sitePrinters(s), x => (ed.printers || []).includes(x.id), 'No printers logged at this site yet. Log one under a printer item and it shows up here to tick.')}<label>Other printer (not logged)<input id="u_prn" value="${esc(ed.prnOther)}" autocomplete="off" placeholder="Printer name"></label><div id="u_defbox"></div>${perBox(s, per, 'Peripherals on this computer', 'Update the main tally too (untick if they’re already counted)', id)}` : `<details class="more" id="u_perd"${Object.values(per).some(Boolean) ? ' open' : ''}><summary>Peripherals on this device</summary>${perBox(s, per, 'What’s connected to it', 'Update the main tally too (untick if they’re already counted)', id)}</details>`}
-    ${pr ? `<h3>Computers that use this printer</h3>${pickList(siteComputers(s), x => !!editing && (x.printers || []).includes(editing), 'No computers logged at this site yet.')}` : ''}
+    const has = u.length, logged = u.slice().reverse();
+    const nameBoxes = pc ? `<label class="wide">Computer name / asset tag<input id="u_host" value="${esc(ed.host)}" autocomplete="off" autocapitalize="characters" placeholder="e.g. E263311301"></label>`
+      : pr ? `<label>Printer name<input id="u_host" value="${esc(ed.host)}" autocomplete="off" autocapitalize="characters" placeholder="Print queue name"></label><label>IP address<input id="u_ip" value="${esc(ed.ip)}" autocomplete="off" inputmode="decimal" placeholder="e.g. 10.20.30.40"></label>`
+      : `<label>Asset tag<input id="u_tag" value="${esc(ed.tag)}" autocomplete="off"></label><label>Device name<input id="u_host" value="${esc(ed.host)}" autocomplete="off" autocapitalize="characters"></label>`;
+    const tagBox = pc ? `<label>Asset tag, if different<input id="u_tag" value="${esc(ed.tag && ed.tag !== ed.host ? ed.tag : '')}" autocomplete="off" autocapitalize="characters"></label>` : pr ? `<label>Asset tag<input id="u_tag" value="${esc(ed.tag)}" autocomplete="off"></label>` : '';
+    const perN = Object.values(per).reduce((a, n) => a + n, 0), prn = pc ? sitePrinters(s) : [];
+    const form = `<form id="uf">
+    ${sec('u_s1', 'tag', 'What it is', `<div class="two">${nameBoxes}${brandModel(i, ed)}<label>Serial number<input id="u_sn" value="${esc(ed.sn)}" autocomplete="off" autocapitalize="characters"></label>${tagBox}${cr ? `<label>Terminal ID (TID)<input id="u_tid" value="${esc(ed.tid)}" autocomplete="off" autocapitalize="characters"></label>` : ''}<label>Type<input id="u_kind" value="${esc(ed.kind)}" list="kinds" placeholder="e.g. Clinical"></label></div>`, 1)}
+    ${sec('u_s2', 'pin', 'Where it is', `<div class="two"><label>Room / location<input id="u_room" value="${esc(ed.room)}" placeholder="e.g. Exam 2"></label><label>Port / connected to<input id="u_port" value="${esc(ed.port)}" placeholder="e.g. A 34"></label><label class="wide">MAC address<input id="u_mac" value="${esc(ed.mac)}" autocomplete="off" autocapitalize="characters" placeholder="e.g. 00:1A:2B:3C:4D:5E"></label></div>`, 1)}
+    ${pc ? sec('u_s3', 'screen', 'Monitors', monField(ed.mons), 1) : ''}
+    ${pc ? sec('u_s4', 'printer', 'Printers it uses', `${pickList(prn, x => (ed.printers || []).includes(x.id), 'No printers logged at this site yet. Log one under a printer item and it shows up here to tick.')}<label>Other printer (not logged)<input id="u_prn" value="${esc(ed.prnOther)}" autocomplete="off" placeholder="Printer name"></label><div id="u_defbox"></div>`, prn.length || ed.prnOther) : ''}
+    ${pr ? sec('u_s4', 'screen', 'Computers that use it', pickList(siteComputers(s), x => !!editing && (x.printers || []).includes(editing), 'No computers logged at this site yet.'), 1) : ''}
+    ${sec('u_perd', 'per', pc ? 'Peripherals' : 'Peripherals on this device', perBox(s, per, '', 'Update the main tally too (untick if they’re already counted)', id), pc || perN)}
     ${moreInfo(i, ed, u)}
-    <label>Unit note<input id="u_note" value="${esc(ed.note)}" placeholder="Condition, model, who uses it…"></label>
+    ${sec('u_s5', 'note', 'Note', `<label>Unit note<input id="u_note" value="${esc(ed.note)}" placeholder="Who uses it, what it needs…"></label>`, 1)}
     <datalist id="kinds">${[...new Set(rules().map(r => r.type).filter(Boolean))].map(k => `<option value="${esc(k)}">`).join('')}</datalist>
     ${(!editing || filling) && !pc && !pr ? '<label>How many exactly like this?<input id="u_qty" type="number" inputmode="numeric" min="1" max="200" value="1"></label>' : ''}
-    ${editing ? '' : '<label class="ck"><input type="checkbox" id="u_plus" checked> Also add to the tally</label>'}
-    <div class="bar"><button class="btn pri">${editing ? 'Save unit' : 'Log unit'}</button>${editing ? '<button type="button" class="btn" data-s="ucancel">Cancel</button>' : ''}</div></form>
-    ${u.length && !editing ? `<button class="btn" data-s="bulk" style="width:100%">Fill in brand, model and info on several</button>` : ''}
-    <ul class="units">${u.slice().reverse().map(x => `<li data-u="${esc(x.id)}"><div><b>${esc(x.host || x.tag || x.sn || makeOf(x) || 'Unit')}</b><span>${[x.kind, (x.host || x.tag || x.sn) && makeOf(x), x.tag && x.tag !== x.host && 'Tag ' + x.tag, x.sn && 'SN ' + x.sn, x.ip && 'IP ' + x.ip, x.mac && 'MAC ' + x.mac, x.tid && 'TID ' + x.tid, x.room, x.port && 'Port ' + x.port, pc && monText(x.mons), ...perText(s, x), pc && printersOf(s, x).length && 'Prints to ' + printersOf(s, x).join(', '), pr && computersOf(s, x).length && 'Used by ' + computersOf(s, x).join(', '), ...detailText(i, x), x.note].filter(Boolean).map(esc).join(' · ') || 'No details'}</span></div><button data-s="uedit">Edit</button><button data-s="udel" aria-label="Delete unit">✕</button></li>`).join('')}</ul>
-    ${i.x ? `<h3>Extra item</h3><label>Name<input id="x_n" value="${esc(i.name)}"></label><div class="bar"><button class="btn" data-s="promote">Move to master list</button><button class="btn" data-s="xdel" style="color:var(--ac)">Remove from this site</button></div>` : ''}`;
+    <div class="save">${editing ? '<button type="button" class="btn" data-s="ucancel">Cancel</button>' : '<label class="ck"><input type="checkbox" id="u_plus" checked> Add to tally</label>'}<button class="btn pri">${editing ? 'Save' : pc ? 'Log computer' : 'Log it'}</button></div></form>`;
+    if (editing) { panel.innerHTML = head(i.name, i) + `<p class="editing" id="u_head">${filling ? 'Fill in a blank one' : 'Editing ' + esc(ed.host || ed.tag || ed.sn || makeOf(ed) || 'this one')}</p>` + form; }
+    else {
+      const tabs = [['add', 'Add'], ['list', `Logged <b>${has}</b>`], ...(pc ? [['paste', 'Paste']] : []), ['set', 'Notes']];
+      const pane = (t, h) => `<section data-tab="${t}"${tab === t ? '' : ' hidden'}>${h}</section>`;
+      panel.innerHTML = head(i.name, i) + `<div class="big"><button data-s="dec" aria-label="Remove one">−</button><output>${c}</output><button data-s="inc" class="pl" aria-label="Add one">+</button></div>
+      ${t ? `<div class="goalrow"><span class="goal${c >= t ? ' met' : ''}"><i style="width:${Math.min(100, c / t * 100)}%"></i></span><span>${c} of ${t}</span></div>` : ''}
+      ${blanks ? `<ul class="units blanks">${Array.from({ length: allBlank ? blanks : Math.min(3, blanks) }, (_, n) => `<li><div><b>Blank ${n + 1}</b><span>Counted, no info yet</span></div><button data-s="fill">Fill in</button><button data-s="unblank" aria-label="Remove this blank one">✕</button></li>`).join('')}${blanks > 3 ? `<li><button data-s="allblank" style="flex:1">${allBlank ? 'Show fewer' : `Show ${blanks - 3} more blank`}</button></li>` : ''}</ul>` : ''}
+      ${using.length ? `<p class="hint" style="margin-top:0">Connected to: ${esc(using.join(', '))}</p>` : ''}
+      <div class="tabs" role="tablist">${tabs.map(([k, l]) => `<button role="tab" data-s="tab" data-t="${k}" aria-selected="${tab === k}">${l}</button>`).join('')}</div>` +
+      pane('add', form) +
+      pane('list', has ? `<ul class="units cardsl">${logged.map(x => `<li data-u="${esc(x.id)}"><div><b>${esc(x.host || x.tag || x.sn || makeOf(x) || 'Unit')}</b>${x.kind ? ` <em style="--h:${hueOf(x.kind)}">${esc(x.kind)}</em>` : ''}<span>${[(x.host || x.tag || x.sn) && makeOf(x), x.tag && x.tag !== x.host && 'Tag ' + x.tag, x.sn && 'SN ' + x.sn, x.ip && 'IP ' + x.ip, x.mac && 'MAC ' + x.mac, x.tid && 'TID ' + x.tid, x.room, x.port && 'Port ' + x.port, pc && monText(x.mons), ...perText(s, x), pc && printersOf(s, x).length && 'Prints to ' + printersOf(s, x).join(', '), pr && computersOf(s, x).length && 'Used by ' + computersOf(s, x).join(', '), ...detailText(i, x), x.note].filter(Boolean).map(esc).join(' · ') || 'No details'}</span></div><button data-s="uedit">Edit</button><button data-s="udel" aria-label="Delete unit">✕</button></li>`).join('')}</ul><button class="btn" data-s="bulk" style="width:100%;margin-top:12px">Fill in brand, model and info on several</button>` : '<p class="empty">Nothing logged yet. Use the Add tab to save details like model, serial and room.</p>') +
+      (pc ? pane('paste', `<p class="hint" style="margin-top:0">Paste a list like S263311301, E263311301. Each one is saved with that name and asset tag, and your name rules set its type.</p><label>Computer names<textarea id="i_paste" rows="6" placeholder="S263311301&#10;E263311301 Room 12" autocapitalize="characters"></textarea></label><button class="btn pri" data-s="paste" style="width:100%;margin-top:8px">Preview names</button>`) : '') +
+      pane('set', `<div class="two"><label>Exact count<input id="i_c" type="number" inputmode="numeric" min="0" value="${c}"></label><label>Target / expected<input id="i_t" type="number" inputmode="numeric" min="0" value="${esc(t)}" placeholder="Optional"></label></div>
+      <label>Notes for this item at this site<textarea id="i_n" rows="4" placeholder="e.g. 3 in storage, 2 need new power bricks">${esc(s.inotes[id])}</textarea></label>
+      ${i.x ? `<h3>Extra item</h3><label>Name<input id="x_n" value="${esc(i.name)}"></label><div class="bar"><button class="btn" data-s="promote">Move to master list</button><button class="btn" data-s="xdel" style="color:var(--ac)">Remove from this site</button></div>` : ''}`);
+    }
     if (pc) { drawDefault(s, ed.defPrn || ''); $('#u_prn').oninput = () => drawDefault(s); }
     $('#uf').onsubmit = e => {
-      e.preventDefault(); const v = k => $('#u_' + k).value.trim();
+      e.preventDefault(); const v = k => $('#u_' + k).value.trim(), typing = document.activeElement && document.activeElement.matches('#uf input');
       const rec = { tag: v('tag'), sn: v('sn'), host: v('host'), room: v('room'), port: v('port'), note: v('note'), kind: v('kind'), mac: v('mac').toUpperCase(), ...(cr ? { tid: v('tid') } : {}), ...(pr ? { ip: v('ip').replace(/\s+/g, '') } : {}) };
       if (pc) { rec.host = rec.host.toUpperCase(); rec.tag = (rec.tag || rec.host).toUpperCase(); if (!rec.host) rec.host = rec.tag; if (!rec.kind && rec.host) rec.kind = classify(rec.host).type; }
       const links = picked(); Object.assign(rec, readInfo(i)); let moved = '';
@@ -1089,11 +1102,11 @@ function itemSheet(id) {
       if (pc) Object.assign(rec, { mons: monValue(), prnOther: $('#u_prn').value.trim(), printers: links, defPrn: $('#u_def') ? $('#u_def').value : '' });
       const link = uidNow => { if (pr) for (const { u: c } of siteComputers(s)) { const has = (c.printers || []).includes(uidNow), want = links.includes(c.id); if (want && !has) c.printers = [...(c.printers || []), uidNow]; if (!want && has) { c.printers = c.printers.filter(x => x !== uidNow); if (c.defPrn === uidNow) c.defPrn = ''; } } };
       if (!Object.entries(rec).some(([k, v]) => v && typeof v === 'object' ? Object.values(v).some(Boolean) : v || v === 0)) return $('#u_' + (pc || pr ? 'host' : 'tag')).focus();
-      if (editing && !filling) { mut(s, () => { const x = s.units[id].find(x => x.id === editing); tally(x.per); Object.assign(x, rec); link(editing); }); if (moved) toast('Saved. Tally: ' + moved, true); editing = null; redraw(); }
+      if (editing && !filling) { mut(s, () => { const x = s.units[id].find(x => x.id === editing); tally(x.per); Object.assign(x, rec); link(editing); }); toast(moved ? 'Saved. Tally: ' + moved : 'Saved', true); editing = null; tab = 'list'; redraw(); panel.scrollTop = 0; }
       else {
         const qty = $('#u_qty') ? Math.min(200, Math.max(1, parseInt($('#u_qty').value) || 1)) : 1;
         if (qty > 1 && (rec.host || rec.tag || rec.sn || rec.mac)) return toast('A name, tag, serial or MAC belongs to one device. Clear it, or set how many to 1.');
-        const plus = !filling && $('#u_plus').checked, nid = uid(); mut(s, () => { for (let n = 1; n < qty; n++) (s.units[id] = s.units[id] || []).push({ id: uid() + n, ...clone(rec), t: Date.now() }); (s.units[id] = s.units[id] || []).push({ id: nid, ...rec, t: Date.now() }); link(nid); tally({}, qty); if (filling) s.counts[id] = Math.max(s.counts[id] || 0, s.units[id].length); if (plus) s.counts[id] = (s.counts[id] || 0) + qty; }); toast((filling ? 'Filled in' : qty > 1 ? qty + ' units logged' : 'Unit logged') + (plus ? ', tally +' + qty : '') + (moved ? '. Tally: ' + moved : ''), true); per = {}; perFor = null; const wasFilling = filling; editing = null; redraw(); if (wasFilling) { panel.scrollTop = 0; return; } $('#u_' + (pc || pr ? 'host' : 'tag')).focus(); }
+        const plus = !filling && $('#u_plus').checked, nid = uid(); mut(s, () => { for (let n = 1; n < qty; n++) (s.units[id] = s.units[id] || []).push({ id: uid() + n, ...clone(rec), t: Date.now() }); (s.units[id] = s.units[id] || []).push({ id: nid, ...rec, t: Date.now() }); link(nid); tally({}, qty); if (filling) s.counts[id] = Math.max(s.counts[id] || 0, s.units[id].length); if (plus) s.counts[id] = (s.counts[id] || 0) + qty; }); toast((filling ? 'Filled in' : qty > 1 ? qty + ' units logged' : 'Unit logged') + (plus ? ', tally +' + qty : '') + (moved ? '. Tally: ' + moved : ''), true); per = {}; perFor = null; const wasFilling = filling; editing = null; if (wasFilling) tab = 'list'; redraw(); panel.scrollTop = 0; if (wasFilling) return; if (typing) $('#u_' + (pc || pr ? 'host' : 'tag')).focus(); }
     };
   });
   sheetItem = id; if (view === 'site') { fill(); const r = app.querySelector('.row.sel'); if (r) r.scrollIntoView({ block: 'nearest' }); }
@@ -1102,17 +1115,17 @@ function itemSheet(id) {
     switch (b.dataset.s) {
       case 'inc': mut(s, () => s.counts[id] = (s.counts[id] || 0) + 1); return redrawKeep(s);
       case 'pinc': case 'pdec': return perClick(b, per);
-      case 'jump': return panel.querySelector('.units:not(.blanks)').scrollIntoView({ behavior: 'smooth' });
+      case 'tab': tab = b.dataset.t; panel.querySelectorAll('[data-tab]').forEach(x => { x.hidden = x.dataset.tab !== tab; }); panel.querySelectorAll('[role=tab]').forEach(x => x.setAttribute('aria-selected', x === b)); return;
       case 'pnew': return perNew(s, per, id);
-      case 'fill': editing = 'blank'; redraw(); $('#u_head').scrollIntoView(); return panel.querySelector('#uf input').focus({ preventScroll: true });
+      case 'fill': editing = 'blank'; redraw(); panel.scrollTop = 0; return;
       case 'unblank': mut(s, () => { s.counts[id]--; if (!s.counts[id]) delete s.counts[id]; }, 'Removed one from the tally'); return redrawKeep(s);
       case 'allblank': allBlank = !allBlank; return redrawKeep(s);
       case 'bulk': return bulkSheet(id);
       case 'nfadd': case 'nfdel': return ownBox(s, id, b);
       case 'dec': if (s.counts[id]) mut(s, () => { s.counts[id]--; if (!s.counts[id]) delete s.counts[id]; }); return redrawKeep(s);
       case 'paste': { const t = $('#i_paste').value; if (!t.trim()) return $('#i_paste').focus(); return pasteSheet(id, t); }
-      case 'uedit': editing = uu; redraw(); return panel.querySelector('#uf input').focus();
-      case 'ucancel': editing = null; return redraw();
+      case 'uedit': editing = uu; redraw(); panel.scrollTop = 0; return;
+      case 'ucancel': editing = null; redraw(); panel.scrollTop = 0; return;
       case 'udel': mut(s, () => s.units[id] = s.units[id].filter(x => x.id !== uu), 'Info removed. It’s still counted, as a blank line.'); return redraw();
       case 'promote': { const i = it(); mut(s, () => s.extra = s.extra.filter(x => x.id !== id)); master.items.push({ id, name: i.name, group: 'Other' }); persist('master'); toast(`“${i.name}” is now on the master list`); return closeSheet(); }
       case 'xdel': { const i = it(); mut(s, () => { s.extra = s.extra.filter(x => x.id !== id); delete s.counts[id]; delete s.units[id]; delete s.targets[id]; delete s.inotes[id]; }, `Removed “${i.name}”`); return closeSheet(); }

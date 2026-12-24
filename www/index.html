@@ -95,13 +95,17 @@ svg.i{width:22px;height:22px;flex:none;fill:none;stroke:currentColor;stroke-widt
 @keyframes up{from{transform:translateY(24px);opacity:.6}}
 .sh{display:flex;align-items:center;gap:10px;position:sticky;top:0;z-index:4;background:var(--pn);padding:14px 0 10px}.sh h2{flex:1;font-size:23px;font-weight:800;overflow-wrap:anywhere}
 .x{width:46px;height:46px;flex:none;font-size:26px;line-height:1;background:var(--in);border:1px solid var(--ln);border-radius:14px}
-.jump{flex:none;font-size:14px;font-weight:700;padding:0 14px;background:var(--acs);color:var(--ac);border-radius:99px}
 .big{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:2px 0 14px;background:var(--in);border:1px solid var(--ln);border-radius:22px;padding:8px}
 .big button{width:76px;height:68px;font-size:34px;font-weight:600;line-height:1;border-radius:16px;background:var(--pn);border:1px solid var(--ln)}
 .big .pl{background:var(--ac);color:#fff;border-color:var(--ac)}.big .pl:active{background:var(--ac2)}
 .big output{font-size:52px;font-weight:800;line-height:1;text-align:center;font-variant-numeric:tabular-nums}
-label{display:block;font-size:14px;font-weight:600;margin:8px 0}label input,label textarea,label select{margin-top:5px;font-weight:400}label[hidden]{display:none}
-.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:0 10px;align-items:end}
+label{display:block;font-size:14px;font-weight:600;margin:8px 0}label[hidden]{display:none}
+.panel label:not(.ck):not(.filebtn){border:1px solid var(--ln);background:var(--in);border-radius:14px;padding:8px 12px 0;font-size:13px;font-weight:600;color:var(--mut);line-height:1.25}
+.panel label:not(.ck):not(.filebtn):focus-within{border-color:var(--ac);box-shadow:0 0 0 1px var(--ac)}
+.panel label:not(.ck) input,.panel label:not(.ck) select,.panel label:not(.ck) textarea{border:0;background:none;border-radius:0;padding:2px 0 9px;margin:0;min-height:36px;font-weight:500;color:var(--ink);outline:0}
+.panel label .addrow{margin:0!important;align-items:center;padding-bottom:7px}.panel label .addrow input{padding-bottom:2px!important}.panel label .addrow .btn{min-height:40px;padding:0 16px;color:var(--ac);background:var(--pn);font-size:15px}
+.panel textarea{resize:vertical}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;align-items:stretch;margin:8px 0}.two label{margin:0}.two .wide{grid-column:1/-1}
 .panel h3{font-size:18px;font-weight:700;margin:22px 0 6px;scroll-margin-top:76px}
 .ck{display:flex;align-items:center;gap:10px;font-weight:500;min-height:36px}.ck input{width:24px;height:24px;min-height:0;margin:0;flex:none;accent-color:var(--ac)}.ck small{color:var(--mut)}
 .units{list-style:none;padding:0;margin:10px 0 0;scroll-margin-top:76px}
@@ -121,6 +125,18 @@ label{display:block;font-size:14px;font-weight:600;margin:8px 0}label input,labe
 .filebtn{display:flex;align-items:center;justify-content:center;width:100%;min-height:54px;cursor:pointer;margin:6px 0 10px;border-radius:12px}.radio{display:flex;gap:4px 18px;flex-wrap:wrap}
 #toast{position:fixed;left:50%;bottom:calc(88px + var(--sab));transform:translateX(-50%);background:var(--ink);color:var(--bg);border-radius:14px;padding:6px 8px 6px 16px;display:flex;align-items:center;gap:10px;z-index:30;width:max-content;max-width:min(92vw,520px);font-size:15px;box-shadow:0 8px 24px rgb(0 0 0/.25)}
 #toast[hidden]{display:none}#toast button{color:var(--bg);text-decoration:underline;text-underline-offset:3px;font-weight:800;padding:0 12px}
+/* info form */
+.tabs{display:flex;gap:4px;background:var(--in);border:1px solid var(--ln);border-radius:16px;padding:4px;margin:4px 0 12px;overflow-x:auto;scrollbar-width:none}.tabs::-webkit-scrollbar{display:none}
+.tabs button{flex:1 0 auto;padding:0 11px;font-size:14px;font-weight:600;color:var(--mut);border-radius:12px;white-space:nowrap}.tabs [aria-selected=true]{background:var(--ink);color:var(--bg)}
+.panel section[hidden]{display:none}
+.more{padding:0 12px;border-radius:18px;background:var(--pn)}.more summary{gap:10px;font-size:16px;min-height:54px}.more[open]{padding-bottom:10px}
+.seg{display:flex;gap:4px;background:var(--in);border:1px solid var(--ln);border-radius:16px;padding:4px;margin:4px 0 8px}.seg button{flex:1;font-weight:700;border-radius:12px;padding:0 4px}.seg [aria-pressed=true]{background:var(--ac);color:#fff}
+.save{position:sticky;bottom:calc(-28px - var(--sab));z-index:3;display:flex;align-items:center;gap:10px;margin:14px -16px 0;padding:10px 16px calc(12px + var(--sab));background:var(--pn);border-top:1px solid var(--ln)}.save .btn{min-height:52px;border-radius:16px;font-size:16px}.save .pri{flex:1}.save .ck{margin:0;font-size:15px;white-space:nowrap}
+.editing{margin:0 0 6px;padding:10px 14px;border-radius:14px;background:var(--acs);font-weight:700;overflow-wrap:anywhere}
+.goalrow{display:flex;align-items:center;gap:12px;margin:-4px 4px 12px;font-size:14px;font-weight:700}.goalrow .goal{flex:1;max-width:none;margin:0;height:8px}
+.cardsl{display:grid;gap:8px;margin:0}.units.cardsl li,.units.cardsl li:first-child{border:1px solid var(--ln);border-radius:16px;padding:11px 10px 11px 14px;align-items:flex-start}.cardsl b{font-size:16px}
+.units em{font-style:normal;font-size:12px;font-weight:700;border-radius:99px;padding:2px 9px;margin-left:4px;background:hsl(var(--h) var(--ts) var(--tl));color:hsl(var(--h) var(--cs) var(--cl));white-space:nowrap}
+.picks .ck{min-height:44px;margin:0}
 /* unfolded: two columns, and the panel sits beside the list instead of over it */
 @media (min-width:640px){
   :root{--gut:20px}
@@ -131,7 +147,7 @@ label{display:block;font-size:14px;font-weight:600;margin:8px 0}label input,labe
   body.open .secs{columns:1}body.open .msplit{grid-template-columns:minmax(0,1fr)}
   #sheet{inset:0 0 0 50vw;align-items:stretch}.scrim{display:none}
   .panel{max-width:none;max-height:none;height:100%;border-radius:0;border-left:1px solid var(--ln);padding-inline:20px;animation:side .18s ease-out}
-  .sh{padding-top:calc(12px + var(--sat))}
+  .sh{padding-top:calc(12px + var(--sat))}.save{margin-inline:-20px;padding-inline:20px}
   @keyframes side{from{transform:translateX(20px);opacity:.5}}
 }
 @media (max-width:359px){:root{--gut:12px}.st{width:38px}.ct{min-width:32px}.sum b{font-size:28px}.big1 h1{font-size:28px}}
