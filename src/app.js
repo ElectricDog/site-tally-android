@@ -323,7 +323,7 @@ function putSite(id, data) {
   const x = sites[id]; if (!x) { sites[id] = data; return; }
   if (x === data) return; for (const k of Object.keys(x)) delete x[k]; Object.assign(x, data); fix(x);
 }
-function mut(s, fn, msg) { undo.push({ id: s.id, data: clone(s) }); if (undo.length > 40) undo.shift(); fn(); s.updated = Date.now(); persist('site:' + s.id); if (msg) toast(msg, true); }
+function mut(s, fn, msg) { undo.push({ id: s.id, data: clone(s) }); if (undo.length > 40) undo.shift(); fn(); s.updated = Date.now(); persist('site:' + s.id); if (msg) toast(msg, true); if (!sheet.hidden) setTimeout(() => { if (!sheet.hidden) render(); }, 0); }
 let tt;
 function toast(msg, canUndo) { $('#tmsg').textContent = msg; $('#tundo').hidden = !canUndo; $('#toast').hidden = false; clearTimeout(tt); tt = setTimeout(() => $('#toast').hidden = true, 4500); }
 $('#tundo').onclick = () => { const u = undo.pop(); if (!u) return; putSite(u.id, u.data); persist('site:' + u.id); $('#toast').hidden = true; render(true); if (!sheet.hidden && redraw) redraw(); };
@@ -338,54 +338,86 @@ function render(force) {
 }
 app.addEventListener('focusout', () => { if (pendingRender) { pendingRender = false; setTimeout(render, 0); } });
 
+const WEB = false;
+let sheetItem = null;
+/* ---------- look: icons and category colours ---------- */
+const svg = d => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${d.split('|').map(p => p[0] === 'c' ? `<circle cx="${p.split(',')[1]}" cy="${p.split(',')[2]}" r="${p.split(',')[3]}"/>` : `<path d="${p}"/>`).join('')}</svg>`;
+const IC = {
+  plus: 'M12 5v14|M5 12h14', back: 'M15 5l-7 7 7 7', dots: 'c,5,12,1.2|c,12,12,1.2|c,19,12,1.2', find: 'c,11,11,6.5|M16 16l4.5 4.5',
+  list: 'M9 6h11|M9 12h11|M9 18h11|M4 6h.5|M4 12h.5|M4 18h.5', sheet: 'M5 4h14v16H5z|M5 9h14|M5 14.500h14|M11 9v11', order: 'M6 3h12v18l-3-2-3 2-3-2-3 2z|M9 8h6|M9 12h6', extra: 'M12 4l2.300 5 5.200.600-3.900 3.600 1.100 5.300L12 15.800 7.300 18.500l1.100-5.300L4.500 9.600 9.700 9z', copy: 'M9 9h11v11H9z|M5 15H4V4h11v1', tally: 'M5 5v14|M9.500 5v14|M14 5v14|M18.500 5v14|M3 16L21 8',
+};
+const CATS = [
+  [/bca|downtime/i, 352, 'M12 4l9 16H3z|M12 10v4.500|M12 17.300v.200'],
+  [/only at/i, 24, IC.extra],
+  [/computer|laptop|pc/i, 216, 'M5 5h14v10H5z|M2.500 19h19|M9 15v4|M15 15v4'],
+  [/display|monitor|tv/i, 190, 'M3 5h18v11H3z|M12 16v4|M8 20h8'],
+  [/mount|cart/i, 32, 'M5 4v16|M5 8h7l4 4|M5 14h5l6-2|c,18,12,2'],
+  [/print/i, 262, 'M7 9V4h10v5|M7 17H4V9h16v8h-3|M7 14h10v6H7z'],
+  [/peripheral|accessor/i, 322, 'M3 7h18v10H3z|M7 10.500h.200|M11 10.500h.200|M15 10.500h.200|M8 14h8'],
+  [/power|batter/i, 46, 'M13 3L5 13.500h6L10 21l8.500-11H12.500z'],
+  [/network/i, 168, 'c,12,5,2|c,5,19,2|c,19,19,2|M12 7v5|M5 17v-3h14v3'],
+  [/cable/i, 100, 'M8 3v5|M16 3v5|M6 8h12v3a6 6 0 0 1-12 0z|M12 17v4'],
+  [/pay|card/i, 144, 'M3 6h18v12H3z|M3 10h18|M7 14.500h3'],
+  [/phone|mobile/i, 8, 'M8 3h8v18H8z|M11.500 18h1'],
+  [/av|audio|video|conference/i, 286, 'M3 7h11v10H3z|M14 11l6-3v8l-6-3'],
+];
+const catOf = g => { const c = CATS.find(([re]) => re.test(g || '')); if (c) return { h: c[1], d: c[2] }; let h = 0; for (const x of String(g)) h = (h * 31 + x.charCodeAt(0)) % 360; return { h, d: 'M4 8l8-4 8 4v8l-8 4-8-4z|M4 8l8 4 8-4|M12 12v8' }; };
+const catIcon = g => { const c = catOf(g); return `<span class="ic" style="--h:${c.h}">${svg(c.d)}</span>`; };
+const groupTotals = s => { const m = new Map(); for (const i of itemsFor(s)) { const g = i.group || 'Other', c = s.counts[i.id] || 0; m.set(g, (m.get(g) || 0) + c); } return m; };
+const mixBar = s => `<div class="mix" aria-hidden="true">${[...groupTotals(s)].filter(x => x[1]).map(([g, n]) => `<i style="--h:${catOf(g).h};flex:${n}"></i>`).join('')}</div>`;
+const dockBtn = (a, icon, label, pri) => `<button data-a="${a}"${pri ? ' class="pri"' : ''}>${svg(IC[icon])}<span>${label}</span></button>`;
+const findBox = label => `<div class="find">${svg(IC.find)}<input id="q" type="search" placeholder="${label}" aria-label="${label}"></div>`;
+
 function shell() {
   if (view === 'login') {
-    app.innerHTML = `<div class="login"><div class="logo">||||</div><h1>Site Tally</h1><p class="hint">Count equipment at every site. Sign in with Google to sync your sites and master list between devices.</p>
+    app.innerHTML = `<div class="login"><div class="logo">${svg(IC.tally)}</div><h1>Site Tally</h1><p class="hint">Count equipment at every site. Sign in with Google to sync your sites and master list between devices.</p>
     <button class="btn pri" data-a="signin">Sign in with Google</button><button class="btn" data-a="localonly">Use without signing in</button></div>`;
     return;
   }
-  if (view === 'home') app.innerHTML = `<div class="top"><h1>Site Tally</h1><span id="mode"></span><button class="ib" data-a="home-menu" aria-label="Menu">⋯</button></div>
-  <div id="upd"></div>
-  <div class="bar"><button class="btn pri" data-a="new-site">+ New site</button><button class="btn" data-a="go-master" id="mbtn">Master list</button><button class="btn" data-a="export-all">Export all to Excel</button></div>
-  <div class="tools"><input id="q" type="search" placeholder="Search sites" aria-label="Search sites"></div><div id="list"></div>
-  <p class="hint">Each site gets every item on your master list, plus any extra items you add just for that site. Tap an item name to log asset tags, serials and notes.</p>`;
-  else if (view === 'site') app.innerHTML = `<div class="top"><button class="ib" data-a="go-home" aria-label="Back to sites">‹</button><h1 id="sname"></h1><button class="ib" data-a="site-menu" aria-label="Site options">⋯</button></div>
-  <div id="smeta" class="hint" style="margin-top:0"></div><div class="sum" id="sum"></div>
-  <div class="tools"><input id="q" type="search" placeholder="Find an item" aria-label="Find an item"><button class="btn tg" data-a="toggle-zero" id="hz">Hide zeros</button></div>
-  <div id="list"></div>
-  <div class="bar" style="margin-top:16px"><button class="btn pri" data-a="order">Import purchase order</button><button class="btn" data-a="add-extra">+ Extra item for this site</button><button class="btn" data-a="add-master">+ Add to master list</button><button class="btn pri" data-a="export-site">Export site to Excel</button></div><span id="mode" hidden></span>`;
-  else app.innerHTML = `<div class="top"><button class="ib" data-a="go-home" aria-label="Back to sites">‹</button><h1>Master list</h1><span id="mode"></span></div>
-  <p class="hint" style="margin-top:0">These items show up in every site. Rename, regroup or reorder them here; counts already taken stay with their sites.</p>
+  const back = `<button class="ib" data-a="go-home" aria-label="Back to sites">${svg(IC.back)}</button>`;
+  if (view === 'home') app.innerHTML = `<div class="top big1"><h1>Site Tally</h1><span id="mode"></span>${WEB ? '' : `<button class="ib" data-a="home-menu" aria-label="Menu">${svg(IC.dots)}</button>`}</div>
+  <div id="upd"></div><div class="tools">${findBox('Search sites')}</div><p class="hint" id="hsum" style="margin:0 2px 10px"></p><div id="list" class="cards"></div>
+  <nav class="dock">${dockBtn('new-site', 'plus', 'New site', 1)}${dockBtn('go-master', 'list', 'Master list')}${dockBtn('export-all', 'sheet', 'Excel')}${WEB ? dockBtn('backup', 'copy', 'Backup') : ''}</nav>`;
+  else if (view === 'site') app.innerHTML = `<div class="top">${back}<h1 id="sname"></h1><button class="ib" data-a="site-menu" aria-label="Site options">${svg(IC.dots)}</button></div>
+  <div id="smeta" class="hint" style="margin:0 2px 10px"></div><div class="sum" id="sum"></div>
+  <div class="tools">${findBox('Find an item')}<button class="btn tg" data-a="toggle-zero" id="hz">Hide zeros</button></div>
+  <div class="cats" id="cats"></div><div id="list" class="secs"></div>
+  <nav class="dock">${dockBtn('order', 'order', 'Import order')}${dockBtn('add-extra', 'extra', 'Site extra')}${dockBtn('add-master', 'plus', 'New item')}${dockBtn('export-site', 'sheet', 'Excel')}</nav><span id="mode" hidden></span>`;
+  else app.innerHTML = `<div class="top">${back}<h1>Master list</h1><span id="mode"></span></div>
+  <div class="msplit"><section><p class="hint" style="margin-top:0">These items show up in every site. Rename, regroup or reorder them here; counts already taken stay with their sites.</p>
   <div class="bar"><button class="btn pri" data-a="presets">Add from presets</button><button class="btn" data-a="preset-new">Make a preset</button></div>
-  <form class="addrow" id="mform"><input id="mname" placeholder="New item, e.g. Projectors" aria-label="New item name" required><input id="mgroup" placeholder="Group" list="groups" aria-label="Group" style="max-width:38%"><button class="btn pri">Add</button></form>
-  <datalist id="groups"></datalist><div id="list" class="list"></div>
-  <h2 style="font-size:24px;margin:30px 0 4px">Computer name rules</h2>
+  <form class="addrow" id="mform"><input id="mname" placeholder="New item" aria-label="New item name" required><input id="mgroup" placeholder="Group" list="groups" aria-label="Group" style="max-width:34%"><button class="btn pri">Add</button></form>
+  <datalist id="groups"></datalist><div id="list" class="list"></div></section>
+  <section><h2>Computer name rules</h2>
   <p class="hint" style="margin-top:4px">When you paste computer names into a site, each name is checked against these rules from top to bottom. The first match sets its type and which item it counts under. Names that match nothing go under Desktop computers.</p>
-  <div id="rules" class="list"></div><div class="bar" style="margin-top:10px"><button class="btn" data-a="r-add">+ Add rule</button></div>`;
+  <div id="rules" class="list"></div><div class="bar" style="margin-top:10px"><button class="btn" data-a="r-add">+ Add rule</button></div></section></div>`;
   const qi = $('#q'); if (qi) qi.oninput = () => { q = qi.value.trim().toLowerCase(); fill(); };
 }
 
 function fill() {
   const L = $('#list'); if (!L) return;
   if (view === 'home') {
-    $('#mbtn').textContent = `Master list (${master.items.length})`;
     $('#upd').innerHTML = updateInfo ? `<button class="upd" data-a="update"><b>Update available: build ${updateInfo.n}</b><span>${esc((updateInfo.notes.split('\n')[0] || 'Tap to install').slice(0, 90))}</span></button>` : '';
-    const arr = Object.values(sites).map(fix).filter(s => !q || [s.name, s.place, s.ticket, s.addr, s.city].join(' ').toLowerCase().includes(q)).sort((a, b) => (a.done - b.done) || (b.updated || 0) - (a.updated || 0));
-    L.innerHTML = arr.length ? arr.map(s => `<button class="card" data-a="open-site" data-id="${esc(s.id)}"><h2><span>${esc(s.name)}${s.done ? '<span class="chip">Done</span>' : ''}</span><b>${totalOf(s)}</b></h2><p>${[s.place, cityLine(s), s.ticket && ('#' + s.ticket), s.date].filter(Boolean).map(esc).join(' · ') || 'No details yet'}${unitsOf(s) ? ' · ' + unitsOf(s) + ' units logged' : ''}</p></button>`).join('') : `<div class="empty">${q ? 'No sites match that search.' : 'No sites yet. Tap “New site” to start a tally for a hospital, building or floor.'}</div>`;
+    const every = Object.values(sites).map(fix), all = every.reduce((a, s) => a + totalOf(s), 0);
+    $('#hsum').textContent = every.length ? `${every.length} site${every.length === 1 ? '' : 's'}, ${all} item${all === 1 ? '' : 's'} counted` : '';
+    const arr = every.filter(s => !q || [s.name, s.place, s.ticket, s.addr, s.city].join(' ').toLowerCase().includes(q)).sort((a, b) => (a.done - b.done) || (b.updated || 0) - (a.updated || 0));
+    L.innerHTML = arr.length ? arr.map(s => `<button class="card" data-a="open-site" data-id="${esc(s.id)}"><h2><span>${esc(s.name)}${s.done ? '<span class="chip">Done</span>' : ''}</span><b>${totalOf(s)}</b></h2><p>${[s.place, cityLine(s), s.ticket && ('#' + s.ticket), s.date].filter(Boolean).map(esc).join(' · ') || 'No details yet'}${unitsOf(s) ? ' · ' + unitsOf(s) + ' logged' : ''}</p>${mixBar(s)}</button>`).join('') : `<div class="empty" style="grid-column:1/-1">${q ? 'No sites match that search.' : 'No sites yet. Tap “New site” to start a tally for a hospital, building or floor.'}</div>`;
   } else if (view === 'site') {
     const s = sites[cur]; if (!s) { view = 'home'; return render(true); } fix(s);
     $('#sname').textContent = s.name;
     $('#smeta').textContent = [s.place, [s.addr, cityLine(s), s.zip].filter(Boolean).join(', '), s.ticket && ('Ticket ' + s.ticket), s.date, s.done && 'Marked done'].filter(Boolean).join(' · ');
     const items = itemsFor(s), tot = totalOf(s), kinds = items.filter(i => s.counts[i.id]).length;
-    $('#sum').innerHTML = `<div><b>${tot}</b><span>total tallied</span></div><div><b>${kinds}</b><span>kinds of item</span></div><div><b>${unitsOf(s)}</b><span>units logged</span></div>`;
+    $('#sum').innerHTML = `<div><b>${tot}</b><span>counted</span></div><div><b>${kinds}</b><span>kinds of item</span></div><div><b>${unitsOf(s)}</b><span>logged</span></div>${tot ? mixBar(s) : ''}`;
     $('#hz').setAttribute('aria-pressed', hideZero);
-    const groups = [], by = {};
+    const groups = [], by = {}, tg = groupTotals(s);
     for (const i of items) { const c = s.counts[i.id] || 0; if (q && !i.name.toLowerCase().includes(q)) continue; if (hideZero && !c) continue; const g = i.group || 'Other'; if (!by[g]) { by[g] = []; groups.push(g); } by[g].push(i); }
-    L.innerHTML = groups.length ? groups.map(g => `<div class="grp"><span>${esc(g)}</span><span>${by[g].reduce((a, i) => a + (s.counts[i.id] || 0), 0)}</span></div><div class="list">${by[g].map(i => rowHTML(s, i)).join('')}</div>`).join('') : `<div class="empty">${q || hideZero ? 'Nothing to show with this filter.' : 'Your master list is empty. Add items to start tallying.'}</div>`;
+    const bar = $('#cats'), x = bar.scrollLeft; bar.hidden = groups.length < 2;
+    bar.innerHTML = groups.map(g => { const c = catOf(g); return `<button data-a="to-cat" data-g="${esc(g)}" style="--h:${c.h}">${svg(c.d)}${esc(g)}${tg.get(g) ? ` <b>${tg.get(g)}</b>` : ''}</button>`; }).join(''); bar.scrollLeft = x;
+    L.innerHTML = groups.length ? groups.map(g => `<section class="sec" data-grp="${esc(g)}"><div class="grp">${catIcon(g)}<span>${esc(g)}</span><b>${tg.get(g) || 0}</b></div><div class="list">${by[g].map(i => rowHTML(s, i)).join('')}</div></section>`).join('') : `<div class="empty">${q || hideZero ? 'Nothing to show with this filter.' : 'Your master list is empty. Add items to start tallying.'}</div>`;
   } else if (view === 'master') {
     const gs = [...new Set(master.items.map(i => i.group).filter(Boolean))];
     $('#groups').innerHTML = gs.map(g => `<option value="${esc(g)}">`).join('');
-    L.innerHTML = master.items.length ? master.items.map(i => `<div class="mrow" data-id="${esc(i.id)}"><input class="mn" value="${esc(i.name)}" aria-label="Item name"><input class="mg" value="${esc(i.group || '')}" list="groups" placeholder="Group" aria-label="Group"><button data-a="m-up" aria-label="Move up">↑</button><button data-a="m-down" aria-label="Move down">↓</button><button class="del" data-a="m-del" aria-label="Delete item">✕</button></div>`).join('') : '<div class="empty">No items yet. Add your first one above.</div>';
+    L.innerHTML = master.items.length ? master.items.map(i => `<div class="mrow" data-id="${esc(i.id)}"><input class="mn" value="${esc(i.name)}" aria-label="Item name"><button class="del" data-a="m-del" aria-label="Delete item">✕</button><input class="mg" value="${esc(i.group || '')}" list="groups" placeholder="Group" aria-label="Group"><button data-a="m-up" aria-label="Move up">↑</button><button data-a="m-down" aria-label="Move down">↓</button></div>`).join('') : '<div class="empty">No items yet. Add your first one above.</div>';
     const opts = master.items.map(i => `<option value="${esc(i.id)}">${esc(i.name)}</option>`).join('');
     $('#rules').innerHTML = rules().map(r => `<div class="rrow" data-r="${esc(r.id)}"><select class="rh" aria-label="Match">${[['starts', 'Starts with'], ['contains', 'Contains'], ['ends', 'Ends with']].map(([v, l]) => `<option value="${v}"${r.how === v ? ' selected' : ''}>${l}</option>`).join('')}</select><input class="rt" value="${esc(r.text)}" placeholder="Text, e.g. E" aria-label="Text to match"><input class="ry" value="${esc(r.type)}" placeholder="Type, e.g. Clinical" aria-label="Type"><select class="ri" aria-label="Count under">${opts.replace(`value="${esc(r.item)}"`, `value="${esc(r.item)}" selected`)}</select><button data-a="r-up" aria-label="Move rule up">↑ Move up</button><button class="del" data-a="r-del">Delete rule</button></div>`).join('') || '<div class="empty">No rules. Pasted names all go under Desktop computers.</div>';
     $('#mform').onsubmit = e => { e.preventDefault(); const n = $('#mname').value.trim(); if (!n) return; master.items.push({ id: uid(), name: n, group: $('#mgroup').value.trim() || 'Other' }); persist('master'); $('#mname').value = ''; fill(); $('#mname').focus(); };
@@ -393,9 +425,9 @@ function fill() {
 }
 function rowHTML(s, i) {
   const c = s.counts[i.id] || 0, t = s.targets[i.id], u = (s.units[i.id] || []).length, n = s.inotes[i.id];
-  const kl = kindsLine(s.units[i.id]);
-  const meta = [t ? `<span class="${c >= t ? 'met' : ''}">${c} of ${t}</span>` : '', kl || (u ? u + ' logged' : ''), u && c > u ? (c - u) + ' blank' : '', modelsLine(s.units[i.id]) && esc(modelsLine(s.units[i.id])), n ? 'has note' : ''].filter(Boolean).join(' · ');
-  return `<div class="row${c ? ' on' : ''}" data-id="${esc(i.id)}"><button class="nm" data-a="item">${esc(i.name)}${meta ? `<small>${meta}</small>` : ''}</button><button class="st" data-a="dec" aria-label="Remove one ${esc(i.name)}">−</button><output class="ct">${c}</output><button class="st pl" data-a="inc" aria-label="Add one ${esc(i.name)}">+</button></div>`;
+  const kl = kindsLine(s.units[i.id]), ml = modelsLine(s.units[i.id]);
+  const meta = [t ? `<span class="${c >= t ? 'met' : ''}">${c} of ${t}</span>` : '', esc(kl) || (u ? u + ' logged' : ''), u && c > u ? (c - u) + ' blank' : '', esc(ml), n ? 'has note' : ''].filter(Boolean).join(' · ');
+  return `<div class="row${c ? ' on' : ''}${sheetItem === i.id ? ' sel' : ''}" data-id="${esc(i.id)}"><button class="nm" data-a="item">${esc(i.name)}${meta ? `<small>${meta}</small>` : ''}${t ? `<span class="goal${c >= t ? ' met' : ''}"><i style="width:${Math.min(100, c / t * 100)}%"></i></span>` : ''}</button><div class="step"><button class="st" data-a="dec" aria-label="Remove one ${esc(i.name)}">−</button><output class="ct">${c}</output><button class="st pl" data-a="inc" aria-label="Add one ${esc(i.name)}">+</button></div></div>`;
 }
 
 /* ---------- main actions ---------- */
@@ -403,6 +435,9 @@ app.addEventListener('click', e => {
   const b = e.target.closest('[data-a]'); if (!b) return;
   const a = b.dataset.a, row = b.closest('[data-id]'), id = row && row.dataset.id;
   const s = cur && sites[cur];
+  if (a === 'item' && id === sheetItem && !sheet.hidden) return;
+  if (!sheet.hidden && !/^(inc|dec|to-cat|toggle-zero|m-|r-)/.test(a)) { if (!canLeave()) return; if (/^(go-|open-site)/.test(a)) hideSheet(); }
+  if (a === 'to-cat') { const t = [...app.querySelectorAll('[data-grp]')].find(x => x.dataset.grp === b.dataset.g); if (t) t.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth' }); return; }
   switch (a) {
     case 'signin': return signIn();
     case 'localonly': localOnly = true; saveLocal(); view = 'home'; setMode('local'); return render(true);
@@ -422,6 +457,7 @@ app.addEventListener('click', e => {
       const d = a === 'inc' ? 1 : -1, c = s.counts[id] || 0; if (d < 0 && !c) return;
       mut(s, () => { s.counts[id] = c + d; if (!s.counts[id]) delete s.counts[id]; });
       try { navigator.vibrate && navigator.vibrate(12); } catch (_) { }
+      if (sheetItem === id && !sheet.hidden) redrawKeep(s);
       return fill();
     }
     case 'item': return itemSheet(id);
@@ -455,11 +491,19 @@ app.addEventListener('change', e => {
 });
 
 /* ---------- sheets ---------- */
-let redraw = null;
-function openSheet(draw) { redraw = draw; draw(); sheet.hidden = false; }
-function closeSheet() { presetPick = ''; sheet.hidden = true; redraw = null; panel.innerHTML = ''; panel.onclick = panel.onchange = null; render(true); }
-sheet.addEventListener('click', e => { if (e.target.closest('[data-close]')) closeSheet(); });
-const head = t => `<div class="sh"><h2>${esc(t)}</h2><button class="x" data-close aria-label="Close">×</button></div>`;
+let redraw = null, warned = 0;
+/* On a wide (unfolded) screen the panel sits beside the list, so both stay usable at once. */
+function openSheet(draw) { sheetItem = null; redraw = draw; draw(); sheet.hidden = false; panel.scrollTop = 0; document.body.classList.add('open'); }
+function hideSheet() { presetPick = ''; sheetItem = null; sheet.hidden = true; document.body.classList.remove('open'); redraw = null; panel.innerHTML = ''; panel.onclick = panel.onchange = null; }
+function closeSheet() { hideSheet(); render(true); }
+/* Asks for a second tap before throwing away typed info. */
+function canLeave() {
+  if (sheet.hidden || Date.now() - warned < 5000) return true;
+  if (![...panel.querySelectorAll('#uf input:not([type=checkbox]),#sf input,#sf textarea')].some(e => e.value !== e.defaultValue)) return true;
+  warned = Date.now(); toast('You typed something that isn’t saved. Tap again to leave it.'); return false;
+}
+sheet.addEventListener('click', e => { if (e.target.closest('.scrim')) { if (canLeave()) closeSheet(); } else if (e.target.closest('[data-close]')) closeSheet(); });
+const head = (t, i) => { const n = i ? ((sites[cur].units || {})[i.id] || []).length : 0; return `<div class="sh">${i ? catIcon(i.group) : ''}<h2>${esc(t)}</h2>${n ? `<button class="jump" data-s="jump">${n} logged ↓</button>` : ''}<button class="x" data-close aria-label="Close">×</button></div>`; };
 
 function homeMenu() {
   openSheet(() => {
@@ -1007,7 +1051,7 @@ function itemSheet(id) {
     const pc = isComputer(i), cr = isCardReader(i), pr = !pc && isPrinter(i);
     const c = s.counts[id] || 0, t = s.targets[id] ?? '', u = s.units[id] || [], ed = editing && u.find(x => x.id === editing) || {}, filling = editing === 'blank', blanks = blanksOf(s, id), users = perUsers(s, id), using = [...new Set(users)].map(x => { const n = users.filter(y => y === x).length; return n > 1 ? x + ' × ' + n : x; });
     if (perFor !== (editing || 'new')) { perFor = editing || 'new'; per = { ...(ed.per || {}) }; }
-    panel.innerHTML = head(i.name) + `<div class="big"><button data-s="dec" aria-label="Remove one">−</button><output>${c}</output><button data-s="inc" class="pl" aria-label="Add one">+</button></div>
+    panel.innerHTML = head(i.name, i) + `<div class="big"><button data-s="dec" aria-label="Remove one">−</button><output>${c}</output><button data-s="inc" class="pl" aria-label="Add one">+</button></div>
     ${blanks && !editing ? `<ul class="units blanks">${Array.from({ length: allBlank ? blanks : Math.min(3, blanks) }, (_, n) => `<li><div><b>Blank ${n + 1}</b><span>Counted, no info yet</span></div><button data-s="fill">Fill in</button><button data-s="unblank" aria-label="Remove this blank one">✕</button></li>`).join('')}${blanks > 3 ? `<li><button data-s="allblank" style="flex:1">${allBlank ? 'Show fewer' : `Show ${blanks - 3} more blank`}</button></li>` : ''}</ul>` : ''}
     ${using.length ? `<p class="hint" style="margin-top:0">Connected to: ${esc(using.join(', '))}</p>` : ''}
     <div class="two"><label>Exact count<input id="i_c" type="number" inputmode="numeric" min="0" value="${c}"></label><label>Target / expected<input id="i_t" type="number" inputmode="numeric" min="0" value="${esc(t)}" placeholder="Optional"></label></div>
@@ -1052,11 +1096,13 @@ function itemSheet(id) {
         const plus = !filling && $('#u_plus').checked, nid = uid(); mut(s, () => { for (let n = 1; n < qty; n++) (s.units[id] = s.units[id] || []).push({ id: uid() + n, ...clone(rec), t: Date.now() }); (s.units[id] = s.units[id] || []).push({ id: nid, ...rec, t: Date.now() }); link(nid); tally({}, qty); if (filling) s.counts[id] = Math.max(s.counts[id] || 0, s.units[id].length); if (plus) s.counts[id] = (s.counts[id] || 0) + qty; }); toast((filling ? 'Filled in' : qty > 1 ? qty + ' units logged' : 'Unit logged') + (plus ? ', tally +' + qty : '') + (moved ? '. Tally: ' + moved : ''), true); per = {}; perFor = null; const wasFilling = filling; editing = null; redraw(); if (wasFilling) { panel.scrollTop = 0; return; } $('#u_' + (pc || pr ? 'host' : 'tag')).focus(); }
     };
   });
+  sheetItem = id; if (view === 'site') { fill(); const r = app.querySelector('.row.sel'); if (r) r.scrollIntoView({ block: 'nearest' }); }
   panel.onclick = e => {
     const b = e.target.closest('[data-s]'); if (!b) return; const li = b.closest('[data-u]'), uu = li && li.dataset.u;
     switch (b.dataset.s) {
       case 'inc': mut(s, () => s.counts[id] = (s.counts[id] || 0) + 1); return redrawKeep(s);
       case 'pinc': case 'pdec': return perClick(b, per);
+      case 'jump': return panel.querySelector('.units:not(.blanks)').scrollIntoView({ behavior: 'smooth' });
       case 'pnew': return perNew(s, per, id);
       case 'fill': editing = 'blank'; redraw(); $('#u_head').scrollIntoView(); return panel.querySelector('#uf input').focus({ preventScroll: true });
       case 'unblank': mut(s, () => { s.counts[id]--; if (!s.counts[id]) delete s.counts[id]; }, 'Removed one from the tally'); return redrawKeep(s);
@@ -1466,7 +1512,7 @@ App.addListener('resume', () => { if (redraw && panel.querySelector('[data-s=per
 
 /* ---------- back button ---------- */
 App.addListener('backButton', () => {
-  if (!sheet.hidden) return closeSheet();
+  if (!sheet.hidden) { if (canLeave()) closeSheet(); return; }
   if (view === 'site' || view === 'master') { view = 'home'; cur = null; return render(true); }
   App.minimizeApp();
 });
